@@ -376,6 +376,23 @@ of its clients, and each client's balance equals their statement.
 - PDFs and other files still open in a new tab. Ctrl/Cmd-click still opens a
   new tab for anyone who wants one.
 
+## Who an approval is waiting on
+
+- Every approval waiting in a queue shows a "Waiting on" line naming the people
+  who decide at its current stage, each with their role. This applies on
+  Expense Approval (عهدة and expenses), Sales Approvals, Cost above agreed,
+  client / company / supplier requests, the Sales and Account head pages,
+  Finance Approvals, and the approval pop-up opened from a notification.
+- For an approval that goes up the reporting line (عهدة, expenses), the first
+  name is the requester's direct manager. Anyone above them who can also sign
+  follows as "or above". For a desk (Finance, the Operations head, a department
+  head), every person on that desk is listed.
+- When it is the viewer's own turn the line reads "Waiting on you". The CEO,
+  who sees every queue, can tell which approvals are theirs to sign and which
+  are someone else's to chase.
+- When no one but the admins can sign (no one else holds that approval), the
+  line names the CEO.
+
 ## Client answer for the whole request
 
 - On Client Approval, each request whose items still wait on the client shows

@@ -188,6 +188,7 @@
           '<span>' + esc(q.department_name || '') + '</span>' +
           '<span>' + esc(q.requested_at || '') + '</span>' +
         '</div>' +
+        (q.waiting_on ? '<div class="mt-1">' + bgWaitingOn(q.waiting_on) + '</div>' : '') +
         rejected +
         '<div class="party-request-mobile-actions">' + partyActionButtons(q) + '</div>' +
       '</article>';
@@ -218,6 +219,7 @@
           '<td>' + esc(q.requested_by_name) +
             '<div class="small text-muted">' + esc(q.department_name || '') + '</div></td>' +
           '<td><span class="badge badge-' + shown[0] + '">' + shown[1] + '</span>' +
+            (q.waiting_on ? '<div class="mt-1">' + bgWaitingOn(q.waiting_on) + '</div>' : '') +
             (q.status === 'rejected' && q.rejection_reason
               ? '<div class="small text-danger">' + esc(q.rejection_reason) + '</div>' : '') +
           '</td>' +

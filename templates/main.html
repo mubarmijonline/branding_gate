@@ -1591,6 +1591,7 @@
   <script src="{{ url_for('static', filename='js/bg-numbers.js') }}?v=20260906"></script>
   <script src="{{ url_for('static', filename='js/bg-expense-files.js') }}?v=20261018"></script>
   <script src="{{ url_for('static', filename='js/bg-file-preview.js') }}?v=20261111"></script>
+  <script src="{{ url_for('static', filename='js/bg-waiting-on.js') }}?v=20261129"></script>
   <script src="{{ url_for('static', filename='js/bg-invoice-view.js') }}?v=20261022"></script>
   <script src="{{ url_for('static', filename='js/bg-mobile.js') }}?v=20261029b"></script>
   <script src="{{ url_for('static', filename='js/bg-viewer.js') }}?v=20261029"></script>
@@ -2250,6 +2251,7 @@ window.bgQuickApproval = function (o) {
     var html = '<table class="qa-fields"><tbody>' + d.fields.map(function (f) {
       return '<tr><th>' + esc(f[0]) + '</th><td>' + esc(f[1]) + '</td></tr>';
     }).join('') + '</tbody></table>';
+    if (d.waiting_on && window.bgWaitingOn) { html = '<div class="mb-2 text-left">' + bgWaitingOn(d.waiting_on) + '</div>' + html; }
     if (d.lines && d.lines.length) {
       html += '<ul class="qa-lines">' + d.lines.map(function (l) {
         return '<li>' + (l.amount ? '<span class="qa-amt">' + esc(l.amount) + '</span>' : '') +

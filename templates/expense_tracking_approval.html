@@ -98,7 +98,7 @@
                 <table class="table table-sm mb-0" id="custodyQueueTable">
                     <thead class="thead-light">
                         <tr>
-                            <th>Code</th><th>Who</th><th>Reason</th>
+                            <th>Code</th><th>Who</th><th>Stopped at</th><th>Reason</th>
                             <th class="text-right">Amount</th><th>Asked</th><th></th>
                         </tr>
                     </thead>
@@ -259,6 +259,7 @@ function loadCustodyQueue() {
             return '<tr>' +
                 '<td><code>' + custodyEsc(r.transfer_code) + '</code></td>' +
                 '<td>' + custodyEsc(r.requester_name) + '</td>' +
+                '<td>' + bgWaitingOn(r.waiting_on) + '</td>' +
                 '<td>' + custodyEsc(r.description || '-') + '</td>' +
                 '<td class="text-right font-weight-bold">EGP ' +
                     parseFloat(r.amount).toLocaleString('en-US', {minimumFractionDigits: 2}) + '</td>' +
@@ -385,6 +386,11 @@ function eaMatches(e, text) {
     return !q || text.toLowerCase().indexOf(q) >= 0;
 }
 
+function eaWaitingOn(e) {
+    var w = bgWaitingOn(e.waiting_on);
+    return w ? '<div class="mt-1">' + w + '</div>' : '';
+}
+
 // One card per person: their personal expenses (amount editable, approve /
 // reject each or all) and their reimbursement requests (opened to review items).
 function renderAllExpenses() {
@@ -420,7 +426,7 @@ function renderAllExpenses() {
             html += '<div class="ea-row">' +
                 '<div><div class="ea-desc" data-no-i18n>' + eaEsc(e.description || '-') + '</div><div class="ea-meta"><span class="ea-tag personal">Personal</span>' +
                     '<code>' + eaEsc(e.tracking_code || '') + '</code><span>' + eaEsc(eaDate(e.expense_date)) + '</span>' +
-                    (e.attachments && e.attachments.length ? bgExpenseFilesButton(e.attachments, e.tracking_code) : '<span title="No receipt attached"><i class="fas fa-paperclip" style="opacity:.3"></i></span>') + '</div></div>' +
+                    (e.attachments && e.attachments.length ? bgExpenseFilesButton(e.attachments, e.tracking_code) : '<span title="No receipt attached"><i class="fas fa-paperclip" style="opacity:.3"></i></span>') + '</div>' + eaWaitingOn(e) + '</div>' +
                 '<div class="ea-ctx">' + (e.sales_request_id ? '<span class="ea-tag sr">SR-' + e.sales_request_id + '</span> ' : '') +
                     '<span data-no-i18n>' + eaEsc([e.client_name, e.company_name].filter(Boolean).join(' · ') || '-') + '</span>' +
                     ((e.supplier_display || e.supplier_name) ? '<small data-no-i18n><i class="fas fa-truck mr-1"></i>' + eaEsc(e.supplier_display || e.supplier_name) + '</small>' : '') + '</div>' +
@@ -435,7 +441,7 @@ function renderAllExpenses() {
             html += '<div class="ea-row">' +
                 '<div><div class="ea-desc" data-no-i18n>' + eaEsc(e.description || '-') + '</div><div class="ea-meta"><span class="ea-tag reimb">Reimbursement</span>' +
                     '<code>' + eaEsc(e.tracking_code || '') + '</code><span>' + eaEsc(eaDate(e.tracking_date)) + '</span><span>' + (e.item_count || 0) + ' item(s)</span>' +
-                    (e.attachments && e.attachments.length ? bgExpenseFilesButton(e.attachments, e.tracking_code) : '') + '</div></div>' +
+                    (e.attachments && e.attachments.length ? bgExpenseFilesButton(e.attachments, e.tracking_code) : '') + '</div>' + eaWaitingOn(e) + '</div>' +
                 '<div class="ea-ctx">-</div>' +
                 '<div class="ea-amount"><div class="fixed">' + eaMoney(e.total_amount) + '</div><small>EGP</small></div>' +
                 '<div class="ea-acts"><button class="ea-btn ok" onclick="openReimbursementApprovalModal(' + e.id + ')"><i class="fas fa-search mr-1"></i>Review items</button></div>' +

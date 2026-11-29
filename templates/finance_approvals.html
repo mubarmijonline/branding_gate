@@ -823,7 +823,8 @@ function loadSupplierAssignments() {
                     (r.due_date ? '<span><i class="fas fa-calendar"></i> ' + T('Due') + ' ' + esc(r.due_date) + '</span>' : '') +
                     (r.supplier_id ? '<span><i class="fas fa-balance-scale"></i> ' + T('Already owed on this SR') + ' ' + formatCurrency(owed.purchased) +
                         ' · ' + T('paid') + ' ' + formatCurrency(owed.paid) + '</span>' : '') +
-                    '<span class="sa-state ' + r.status + '">' + state + (r.decided_by_name ? ' · ' + esc(r.decided_by_name) : '') + '</span></div>' +
+                    '<span class="sa-state ' + r.status + '">' + state + (r.decided_by_name ? ' · ' + esc(r.decided_by_name) : '') + '</span>' +
+                    (r.waiting_on ? bgWaitingOn(r.waiting_on) : '') + '</div>' +
                 (r.note ? '<div class="sa-note"><i class="fas fa-comment-dots"></i> <span data-no-i18n>' + esc(r.note) + '</span></div>' : '') +
                 (r.decision_note ? '<div class="sa-note"><i class="fas fa-reply"></i> <span data-no-i18n>' + esc(r.decision_note) + '</span></div>' : '') +
                 (files ? '<div class="sa-files">' + files + '</div>' : '<div class="ue-nodoc mt-2"><i class="fas fa-exclamation-circle"></i> ' + T('No document') + '</div>') +
@@ -991,7 +992,8 @@ function faLineHtml(e) {
         faEsc([e.user_name, e.tracking_code, 'SR-' + e.sales_request_id, e.supplier_display, e.supplier_name, e.client_name, e.description].join(' ').toLowerCase()) + '">' +
         '<label class="fq-sel"><input type="checkbox" class="fq-tick" data-id="' + e.id + '"' + (hasDoc ? '' : ' disabled') + '></label>' +
         '<div class="fq-c-what"><div class="fq-code">' + faEsc(e.tracking_code) + '</div><div class="fq-sub">' + expenseDay(e.expense_date) + '</div>' +
-            '<div class="fq-desc" data-no-i18n>' + faEsc(e.description || '-') + '</div></div>' +
+            '<div class="fq-desc" data-no-i18n>' + faEsc(e.description || '-') + '</div>' +
+            (e.waiting_on ? '<div class="mt-1">' + bgWaitingOn(e.waiting_on) + '</div>' : '') + '</div>' +
         '<div class="fq-c-sr">' + (e.sales_request_id ? '<span class="badge badge-info">SR-' + e.sales_request_id + '</span>' : '-') +
             (+e.request_missing ? '<div class="fq-gone"><i class="fas fa-unlink"></i> ' + faT('This SR no longer exists') + '</div>' : '') +
             '<div class="fq-sub" data-no-i18n>' + faEsc([e.client_name, e.company_name].filter(Boolean).join(' · ')) + '</div></div>' +
@@ -1195,7 +1197,8 @@ function renderPendingTransactions(transactions) {
                    t.client_name && '<i class="fas fa-user"></i> ' + faEsc(t.client_name),
                    t.supplier_name && '<i class="fas fa-truck"></i> ' + faEsc(t.supplier_name),
                    t.sales_request_id && '<span class="badge badge-info">SR-' + t.sales_request_id + '</span>',
-                   '<i class="fas fa-user-edit"></i> ' + faEsc(t.requested_by || '-') + ' · ' + faEsc(faWhen(t.created_at))],
+                   '<i class="fas fa-user-edit"></i> ' + faEsc(t.requested_by || '-') + ' · ' + faEsc(faWhen(t.created_at)),
+                   bgWaitingOn(t.waiting_on)],
             actions: '<button class="btn-pill btn-pill-danger" data-tx-no="' + t.id + '"><i class="fas fa-times"></i> ' + faT('Decline') + '</button>' +
                      '<button class="btn-pill btn-pill-success" data-tx-ok="' + t.id + '"><i class="fas fa-check"></i> ' + faT('Approve') + '</button>'
         });
@@ -1216,7 +1219,8 @@ function renderBalanceRequests(requests) {
                    '<i class="fas fa-wallet"></i> ' + faT('Holds now') + ' ' + formatCurrency(r.holds_now),
                    r.manager_name && '<i class="fas fa-user-check"></i> ' + faT('Approved by') + ' ' + faEsc(r.manager_name),
                    r.manager_notes && '<i class="fas fa-comment"></i> <span data-no-i18n>' + faEsc(r.manager_notes) + '</span>',
-                   '<i class="fas fa-clock"></i> ' + faEsc(faWhen(r.created_at))],
+                   '<i class="fas fa-clock"></i> ' + faEsc(faWhen(r.created_at)),
+                   bgWaitingOn(r.waiting_on)],
             actions: '<button class="btn-pill btn-pill-danger" data-req-no="' + r.id + '"><i class="fas fa-times"></i> ' + faT('Decline') + '</button>' +
                      '<button class="btn-pill btn-pill-success" data-req-ok="' + r.id + '"><i class="fas fa-check"></i> ' + faT('Pay out') + '</button>'
         });

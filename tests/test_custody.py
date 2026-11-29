@@ -285,6 +285,57 @@ class CustodyFlowTest(unittest.TestCase):
         self.assertEqual(theirs['requests'], [])
 
 
+    # -- whose turn it is (Beshoy, 2026-11-29) ------------------------------
+
+    def test_each_row_says_who_it_is_waiting_on(self):
+        self._request_balance(self.member)
+        request_id = self._latest_for(self.member)['id']
+        row = self._client_for(self.head).get(
+            '/api/finance/balance-requests/waiting-on-me').get_json()['requests'][0]
+        held = row['waiting_on']
+        # The reporting line, nearest first: the leader is the direct manager,
+        # the head above may sign too. The CEO is not on it.
+        self.assertTrue(held['direct'])
+        self.assertEqual([p['id'] for p in held['people']], [self.leader, self.head])
+        self.assertEqual([p['me'] for p in held['people']], [False, True])
+        self.assertTrue(held['mine'])
+        cur = self._cursor()
+        cur.execute("SELECT name FROM rbac_role WHERE code = 'sales_team_leader'")
+        self.assertEqual(held['people'][0]['role'], cur.fetchone()['name'])
+        cur.close()
+
+        # The notification's details say the same.
+        quick = self._client_for(self.head).get(
+            '/api/quick-approvals/custody/%d?stage=manager' % request_id).get_json()
+        self.assertEqual([p['id'] for p in quick['waiting_on']['people']], [self.leader, self.head])
+
+        # Signed by the leader, it is Finance's turn.
+        self._client_for(self.leader).post(
+            '/api/finance/balance-requests/%d/manager-approve' % request_id, json={})
+        pending = self._client_for(self.finance).get('/api/finance/pending-approvals').get_json()
+        row = [r for r in pending['pending_balance_requests'] if r['id'] == request_id][0]
+        self.assertFalse(row['waiting_on']['direct'])
+        self.assertIn(self.finance, [p['id'] for p in row['waiting_on']['people']])
+        self.assertNotIn(self.leader, [p['id'] for p in row['waiting_on']['people']])
+
+    def test_a_desk_nobody_holds_waits_on_the_ceo(self):
+        with branding_gate.app.test_request_context():
+            branding_gate.session['user_id'] = self.member
+            cur = self._cursor()
+            branding_gate.users_holding, original = (lambda *a, **k: branding_gate.Audience.of([])), \
+                branding_gate.users_holding
+            try:
+                held = branding_gate.waiting_on(cur, {}, 'sales_request.approve')
+            finally:
+                branding_gate.users_holding = original
+            cur.execute("""SELECT u.id FROM user u JOIN rbac_role r ON r.id = u.rbac_role_id
+                           WHERE r.code = 'admin' AND u.is_active = 1 AND u.manager_id IS NULL""")
+            admins = [r['id'] for r in cur.fetchall()]
+            cur.close()
+        self.assertEqual(sorted(p['id'] for p in held['people']), sorted(admins))
+        self.assertFalse(held['mine'])
+
+
 class CustodySettlementTest(CustodyFlowTest):
     """تسوية عهدة: handing back what is left."""
 

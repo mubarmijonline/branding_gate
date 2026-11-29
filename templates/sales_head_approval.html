@@ -550,6 +550,7 @@ $(document).ready(function() {
                             <small class="text-muted">
                                 Request #${neg.request_id} | Client: ${neg.client_name}
                             </small>
+                            ${neg.waiting_on ? '<div class="mt-1">' + bgWaitingOn(neg.waiting_on) + '</div>' : ''}
                         </div>
                         ${statusBadge}
                     </div>

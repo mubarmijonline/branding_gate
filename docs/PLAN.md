@@ -1691,3 +1691,33 @@ receipt, and the picker showed "Unknown" for suppliers without a company.
 - PDFs keep the new tab: some file routes serve them as attachments.
 - Checked in the browser on the test DB (supplier assignment card, receipts
   pop-up); no unit test, the change is front-end only.
+
+
+## "Waiting on" on every approval (Beshoy, 2026-11-29)
+- `waiting_on(cur, memo, permission=None, subject_id=None, chain=False,
+  same_department=False)` in branding_gate.py, next to `_approval_chain`:
+  - Returns `{direct, mine, people: [{id, name, role, me}]}`.
+  - `chain` uses the requester's reporting line (the same rule the approve
+    routes check).
+  - Otherwise it uses the desk from `users_holding(permission)` minus the
+    admin-only (fyi) ids. `same_department` narrows the desk to the
+    requester's department (department heads).
+  - With nobody on the desk it falls back to the active root admin (the CEO).
+  - `memo` caches the lookups per request.
+- Added to every queue row:
+  - Custody: waiting-on-me queue, Finance pending-approvals.
+  - Personal expenses and reimbursements.
+  - `supplier_assignment_rows` (head and Finance stages).
+  - Party requests.
+  - Negotiations: owner's department, on the line's desk.
+  - Sales request approvals.
+  - Finance pending transactions.
+- The quick-approval details (notification pop-up) get it through
+  `record_waiting_on(cur, kind, id)`.
+- Front-end: `static/js/bg-waiting-on.js` (loaded by main.html) renders the
+  pill via `bgWaitingOn(w)`; each page's row renderer calls it. Arabic
+  strings are in ar.js.
+- Side fix: `/api/expense-tracking` now returns `user_id`, so reimbursements
+  group under their person on Expense Approval.
+- Test: `test_custody.py` (line and Finance stage, notification details, CEO
+  fallback).

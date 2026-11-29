@@ -4659,5 +4659,11 @@ window.BG_AR = {
   "Why did the client reject it? (required)": "العميل رفض ليه؟ (مطلوب)",
   "Approve all": "موافقة على الكل",
   "The client approved the whole request": "العميل وافق على الطلب كله",
-  "The client rejected the whole request": "العميل رفض الطلب كله"
+  "The client rejected the whole request": "العميل رفض الطلب كله",
+  "Waiting on": "واقفة عند",
+  "Stopped at": "واقفة عند",
+  "direct manager": "المدير المباشر",
+  "or above:": "أو اللي فوقه:",
+  "or": "أو",
+  "you": "حضرتك"
 };

@@ -73,6 +73,7 @@
                         (r.due_date ? '<span><i class="fas fa-calendar"></i> ' + T('Due') + ' ' + esc(r.due_date) + '</span>' : '') +
                         (decided ? '<span class="sc-state ' + (r.status === 'rejected' ? 'bad' : 'ok') + '">' +
                             (r.status === 'rejected' ? T('Declined') : T('Approved')) + ' · ' + esc(r.head_by_name || '') + '</span>' : '') + '</div>' +
+                    (r.waiting_on ? '<div class="mt-1">' + bgWaitingOn(r.waiting_on) + '</div>' : '') +
                     (r.note ? '<div class="sc-note"><i class="fas fa-comment-dots"></i> <span data-no-i18n>' + esc(r.note) + '</span></div>' : '') +
                     (r.head_note ? '<div class="sc-note"><i class="fas fa-reply"></i> <span data-no-i18n>' + esc(r.head_note) + '</span></div>' : '') +
                     (files ? '<div class="sc-files">' + files + '</div>' : '') +

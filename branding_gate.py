@@ -3203,6 +3203,50 @@ def _quick_details(cur, kind, record_id, stage):
     return None
 
 
+def record_waiting_on(cur, kind, record_id):
+    """waiting_on() for one record of a quick-approval kind, at whatever stage
+    it stands now; None once it is decided."""
+    memo = {}
+    table = _QUICK_TABLE[kind]
+    cur.execute("SELECT * FROM `%s` WHERE id = %%s" % table, (record_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    status = row.get('status')
+    if kind == 'sales_request_approval' and status == 'pending':
+        return waiting_on(cur, memo, 'sales_request.approve')
+    if kind == 'party_request':
+        if status == 'pending_head':
+            return waiting_on(cur, memo, 'party_request.approve_head', subject_id=row['requested_by'],
+                              same_department=True)
+        if status == 'pending_admin':
+            return waiting_on(cur, memo, 'party_request.approve_admin')
+    if kind == 'custody':
+        if status == 'pending_manager':
+            return waiting_on(cur, memo, subject_id=row['to_user_id'], chain=True)
+        if status == 'pending_finance':
+            return waiting_on(cur, memo, 'user_balance.approve')
+    if kind in ('expense', 'my_expense'):
+        if status in ('pending', 'submitted'):
+            return waiting_on(cur, memo, subject_id=row['user_id'], chain=True)
+        if status in ('manager_approved', 'finance_pending'):
+            return waiting_on(cur, memo, 'expense_tracking.approve_finance')
+    if kind == 'negotiation' and status == 'pending_sales_head':
+        cur.execute("""SELECT sr.owner_user_id, d.code FROM sales_request sr
+                       LEFT JOIN user u ON u.id = sr.owner_user_id
+                       LEFT JOIN department d ON d.id = u.department_id WHERE sr.id = %s""",
+                    (row['request_id'],))
+        owner = cur.fetchone() or {}
+        desk = NEGOTIATION_LINES[negotiation_line_for(owner.get('code'))][0]
+        return waiting_on(cur, memo, desk, subject_id=owner.get('owner_user_id'), same_department=True)
+    if kind == 'supplier_assignment' and status in ('pending_head', 'pending'):
+        return waiting_on(cur, memo, SUPPLIER_COST_APPROVE if status == 'pending_head'
+                          else SUPPLIER_ASSIGNMENT_APPROVE)
+    if kind == 'finance_txn' and status == 'pending':
+        return waiting_on(cur, memo, 'finance_txn.approve')
+    return None
+
+
 @app.route('/api/quick-approvals/<kind>/<int:record_id>', methods=['GET'])
 @perm(*sorted({code for codes in QUICK_ACTION_PERMS.values() for code in codes}))
 def quick_approval_details(kind, record_id):
@@ -3215,6 +3259,8 @@ def quick_approval_details(kind, record_id):
     conn, cur = connection()
     try:
         details = _quick_details(cur, kind, record_id, stage)
+        if details:
+            details['waiting_on'] = record_waiting_on(cur, kind, record_id)
     finally:
         cur.close()
         conn.close()
@@ -6605,8 +6651,12 @@ def supplier_assignment_rows(cur, where='1 = 1', params=(), with_owed=False):
         WHERE """ + where + " ORDER BY a.id DESC", params)
     rows = [dict(r) for r in cur.fetchall()]
     files = supplier_assignment_files(cur, [r['id'] for r in rows])
+    memo = {}
     for r in rows:
         r['files'] = files.get(r['id'], [])
+        if r['status'] in ('pending_head', 'pending'):
+            r['waiting_on'] = waiting_on(cur, memo, SUPPLIER_COST_APPROVE if r['status'] == 'pending_head'
+                                         else SUPPLIER_ASSIGNMENT_APPROVE)
         r['supplier_label'] = supplier_label({'company_name': r['supplier_company'], 'supplier_name': r['supplier_name']}) \
             if r['supplier_id'] else None
         r['previous_label'] = supplier_label({'company_name': r['previous_company'], 'supplier_name': r['previous_name']}) \
@@ -7604,7 +7654,13 @@ def list_party_requests():
         company_names = {r['id']: r['company_name'] for r in cur.fetchall()}
 
         rows = []
+        memo = {}
         for row in found:
+            if row['status'] == 'pending_head':
+                row['waiting_on'] = waiting_on(cur, memo, 'party_request.approve_head',
+                                               subject_id=row['requested_by'], same_department=True)
+            elif row['status'] == 'pending_admin':
+                row['waiting_on'] = waiting_on(cur, memo, 'party_request.approve_admin')
             row['payload'] = _party_payload(row)
             if isinstance(row['payload'], dict) and row['payload'].get('parent_company_id'):
                 row['payload']['parent_company_name'] = company_names.get(
@@ -16408,6 +16464,9 @@ def get_pending_approvals():
     try:
         cur.execute("SELECT * FROM sales_request_approvals WHERE status = 'pending' ORDER BY requested_at DESC")
         approvals = approval_cards(cur, cur.fetchall())
+        memo = {}
+        for a in approvals:
+            a['waiting_on'] = waiting_on(cur, memo, 'sales_request.approve')
         return jsonify(success=True, approvals=approvals, count=len(approvals))
     except Exception as e:
         print(f"Error getting pending approvals: {str(e)}")
@@ -21143,6 +21202,7 @@ def get_sales_head_negotiations():
                 sri.cost_per_item as current_cost_price,
                 sri.negotiation_count,
                 sr.id as request_id,
+                sr.owner_user_id,
                 c.client_name
             FROM negotiation_requests nr
             INNER JOIN sales_request_items sri ON nr.item_id = sri.id
@@ -21155,10 +21215,16 @@ def get_sales_head_negotiations():
         cur.execute(query, params)
         negotiations = cur.fetchall()
         
+        line = request.args.get('line')
+        desk = NEGOTIATION_LINES[line][0] if line in NEGOTIATION_LINES else negotiation_decide_code()
+        memo = {}
+
         # Convert to list of dicts
         result = []
         for neg in negotiations:
             result.append({
+                'waiting_on': waiting_on(cur, memo, desk, subject_id=neg['owner_user_id'], same_department=True)
+                if neg['status'] == 'pending_sales_head' else None,
                 'id': neg['id'],
                 'item_id': neg['item_id'],
                 'request_id': neg['request_id'],
@@ -32149,6 +32215,63 @@ def _approving_manager(cur, user_id):
     return chain[0] if chain else None
 
 
+def waiting_on(cur, memo, permission=None, subject_id=None, chain=False, same_department=False):
+    """
+    Who an approval is stopped at right now, for the "Waiting on" line on every
+    queue row (Beshoy, 2026-11-29). The CEO sees every queue, so without it a
+    row on his screen does not say whether it is his to sign or somebody
+    else's he should chase.
+
+    chain: the requester's reporting line (_approval_chain), nearest first.
+    permission: the desk that decides; same_department narrows it to the
+    requester's department, as a department head passes only their own.
+    Nobody on the desk means only the unrestricted admins can sign: the CEO.
+    `memo` is a dict shared across one request's rows, so a queue of fifty
+    rows asks each question once.
+    """
+    if chain:
+        key = ('chain', subject_id)
+        if key not in memo:
+            memo[key] = _approval_chain(cur, subject_id)
+        ids = list(memo[key])
+    else:
+        key = ('desk', permission)
+        if key not in memo:
+            audience = users_holding(permission)
+            memo[key] = [i for i in audience if i not in audience.fyi]
+        ids = list(memo[key])
+
+    people = memo.setdefault('people', {})
+    wanted = [i for i in ids + ([subject_id] if subject_id else []) if i not in people]
+    if wanted:
+        cur.execute("""SELECT u.id, u.name, u.department_id, r.name AS role
+                       FROM user u LEFT JOIN rbac_role r ON r.id = u.rbac_role_id
+                       WHERE u.id IN (%s)""" % ','.join(['%s'] * len(wanted)), wanted)
+        for row in cur.fetchall():
+            people[row['id']] = row
+    if same_department and subject_id in people:
+        dept = people[subject_id]['department_id']
+        ids = [i for i in ids if dept and people.get(i, {}).get('department_id') == dept]
+    if not ids:
+        if 'admins' not in memo:
+            cur.execute("""SELECT u.id, u.name, u.department_id, r.name AS role
+                           FROM user u JOIN rbac_role r ON r.id = u.rbac_role_id
+                           WHERE r.code = 'admin' AND u.is_active = 1 AND u.manager_id IS NULL
+                           ORDER BY u.id""")
+            rows = cur.fetchall()
+            people.update({row['id']: row for row in rows})
+            memo['admins'] = [row['id'] for row in rows]
+        ids, chain = list(memo['admins']), False
+
+    me = session.get('user_id')
+    return {
+        'direct': bool(chain),
+        'mine': me in ids,
+        'people': [{'id': i, 'name': people[i]['name'], 'role': people[i]['role'] or '', 'me': i == me}
+                   for i in ids if i in people],
+    }
+
+
 @app.route('/api/finance/request-balance', methods=['POST'])
 @perm('user_balance.request')
 def request_balance():
@@ -32548,6 +32671,9 @@ def balance_requests_waiting_on_me():
         # head sees their whole branch and can act when a leader is away.
         rows = [row for row in cur.fetchall()
                 if unrestricted or me in _approval_chain(cur, row['to_user_id'])]
+        memo = {}
+        for row in rows:
+            row['waiting_on'] = waiting_on(cur, memo, subject_id=row['to_user_id'], chain=True)
         cur.close()
         conn.close()
         return jsonify(success=True, requests=rows, count=len(rows))
@@ -33028,7 +33154,12 @@ def get_all_pending_approvals():
             ORDER BY ubt.created_at DESC
         """)
         pending_requests = cur.fetchall()
-        
+        memo = {}
+        for t in pending_transactions:
+            t['waiting_on'] = waiting_on(cur, memo, 'finance_txn.approve')
+        for r in pending_requests:
+            r['waiting_on'] = waiting_on(cur, memo, 'user_balance.approve')
+
         cur.close()
         conn.close()
         
@@ -33747,6 +33878,12 @@ def get_expense_approvals():
         if ids is not None:
             expenses = [e for e in expenses if e['user_id'] in ids]
         expenses = with_expense_attachments(cur, expenses)
+        memo = {}
+        for e in expenses:
+            if e['status'] == 'submitted':
+                e['waiting_on'] = waiting_on(cur, memo, subject_id=e['user_id'], chain=True)
+            elif e['status'] == 'manager_approved':
+                e['waiting_on'] = waiting_on(cur, memo, 'expense_tracking.approve_finance')
         # A line paid to a supplier: what this SR owes that supplier (client-approved
         # item costs), already paid and remaining, so Finance approves it against
         # that. Costs, so Finance only.
@@ -34797,7 +34934,13 @@ def get_expense_trackings():
         
         cur.execute(query, tuple(params))
         trackings = cur.fetchall()
-        
+        memo = {}
+        for t in trackings:
+            if t['status'] == 'pending':
+                t['waiting_on'] = waiting_on(cur, memo, subject_id=t['user_id'], chain=True)
+            elif t['status'] == 'manager_approved':
+                t['waiting_on'] = waiting_on(cur, memo, 'expense_tracking.approve_finance')
+
         cur.close()
         conn.close()
         
@@ -34805,6 +34948,8 @@ def get_expense_trackings():
             'success': True,
             'trackings': [{
                 'id': t['id'],
+                'user_id': t['user_id'],
+                'waiting_on': t.get('waiting_on'),
                 'tracking_code': t['tracking_code'],
                 'user_name': t['user_name'],
                 'total_amount': float(t['total_amount']),

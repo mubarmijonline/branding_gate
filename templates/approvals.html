@@ -276,7 +276,7 @@ function approvalCard(a, past) {
             fact('Request Types', types) +
             fact('Priority', '<span class="badge badge-' + getPriorityClass(d.priority) + '">' + esc(d.priority || 'normal') + '</span>') +
             fact('Requested At', when((a.requested_at || '').slice(0, 16))) +
-        '</dl>' + requestDetails(a, d);
+        '</dl>' + (!past && a.waiting_on ? '<div class="mb-2">' + bgWaitingOn(a.waiting_on) + '</div>' : '') + requestDetails(a, d);
 
     if (past) {
         var ok = status === 'approved';
