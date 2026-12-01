@@ -23987,7 +23987,7 @@ def finance_management_page():
     if 'user_id' not in session:
         return redirect('/login')
     
-    return render_template('finance_management.html')
+    return render_template('finance_management.html', can_post_journal=has('finance_txn.approve'))
 
 @app.route('/finance', methods=['GET'])
 @perm('finance_txn.view')
@@ -27468,6 +27468,12 @@ def get_finance_transactions():
         if status == 'approved' and not cash_only and not offset:
             documents = posted_invoice_rows(cur, start_date, end_date, client_ids or client_id, sales_request_id,
                                             category_ids or category_id)
+        # Journal entries Finance wrote by hand, a row a line.
+        if status == 'approved' and not offset and not sales_request_id and (transaction_type or 'journal') == 'journal':
+            documents += journal_entry_rows(cur, start=start_date, end=end_date,
+                                            account_ids=category_ids or category_id,
+                                            method_ids=payment_method_ids or payment_method_id,
+                                            client_ids=client_ids or client_id, supplier_ids=supplier_ids or supplier_id)
         cur.close()
         conn.close()
         
@@ -28286,6 +28292,7 @@ def chart_journal(cur, start=None, end=None):
       supplied, once the client approved it, debits 5101 and credits the
       supplier's own account under 2101; a balance brought forward credits it
       against 3103. So 2101 is what we owe, not only what we paid.
+    - a journal entry Finance wrote by hand: its lines as written.
 
     Lines: {account (code), debit, credit, method (payment method id or None),
     day, ref, description, source ('txn' / 'invoice', id), supplier and client
@@ -28374,8 +28381,9 @@ def chart_journal(cur, start=None, end=None):
 
     for e in supplier_ledger_entries(cur):
         day = e['day'].isoformat() if e['day'] else ''
-        # An item Operations never gave a supplier is owed to no one yet.
-        if e['kind'] == 'payment' or not e['supplier_id'] or (start and day < str(start)) or (end and day > str(end)):
+        # An item Operations never gave a supplier is owed to no one yet. A
+        # journal entry's line is read from the entry itself, below.
+        if e['kind'] in ('payment', 'journal') or not e['supplier_id'] or (start and day < str(start)) or (end and day > str(end)):
             continue
         src = {'day': e['day'], 'source': (e['kind'], e['ref_id']), 'supplier': e['supplier_id'],
                'ref': 'SR-%s' % e['sales_request_id'] if e['sales_request_id'] else e['label'],
@@ -28384,6 +28392,25 @@ def chart_journal(cur, start=None, end=None):
         other = '5101' if e['kind'] == 'purchase' else '3103'
         line(other, debit=max(owed, 0), credit=max(-owed, 0))
         line(SUPPLIER_ACCOUNT, credit=max(owed, 0), debit=max(-owed, 0))
+
+    # Entries Finance wrote by hand: each line as it was written.
+    q = """SELECT e.id, e.entry_number, e.entry_date, e.description, l.debit, l.credit, l.memo,
+                  l.payment_method_id, l.supplier_id, l.client_id, a.account_code
+           FROM journal_entry_line l JOIN journal_entry e ON e.id = l.entry_id
+           JOIN finance_categories a ON a.id = l.account_id WHERE 1 = 1"""
+    params = []
+    if start:
+        q += " AND e.entry_date >= %s"
+        params.append(start)
+    if end:
+        q += " AND e.entry_date <= %s"
+        params.append(end)
+    cur.execute(q + " ORDER BY e.id, l.line_no", params)
+    for l in cur.fetchall():
+        src = {'day': l['entry_date'], 'ref': journal_code(l['entry_number']), 'source': ('journal', l['id']),
+               'supplier': l['supplier_id'], 'client': l['client_id'],
+               'description': ' - '.join(x for x in (l['memo'], l['description']) if x)}
+        line(l['account_code'] or '?', debit=l['debit'], credit=l['credit'], method=l['payment_method_id'])
     return lines
 
 
@@ -28655,6 +28682,299 @@ def finance_trial_balance():
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     return jsonify(success=True, start=start.isoformat(), end=end.isoformat(), rows=rows, totals=totals,
                    balanced=balanced)
+
+
+# ============================================================================
+# MANUAL JOURNAL ENTRIES (قيود اليومية) -- George, 2026-12-01
+#
+# Finance writes an entry by hand: a date, a description, and two or more lines
+# each on one account of the tree, debit or credit, that balance. chart_journal
+# reads them with everything else, so the Finance Tree, the trial balance, the
+# ledgers and the statements all move the moment an entry is saved. An entry is
+# never edited or deleted: a wrong one is reversed by a second entry.
+# ============================================================================
+
+def journal_code(number):
+    return 'JE-%06d' % number
+
+
+def journal_accounts(cur):
+    """
+    Every account an entry can post to, as the tree shows it: each account with
+    nothing under it, and under 1101 / 1102, 1103 and 2101 each payment method,
+    client and supplier. key is the tree row's id ('12', 'pm-3', 'cli-7', 'sup-5').
+    """
+    out = []
+
+    def walk(nodes, group):
+        for n in nodes:
+            if n['children']:
+                walk(n['children'], '%s %s' % (n['code'], n['name']))
+            elif n.get('is_active', True) and not (n.get('methods_total') or n.get('suppliers_total')):
+                out.append({'key': str(n['id']), 'code': n['code'], 'name': n['name'], 'group': group})
+    walk(chart_tree(cur), '')
+    return out
+
+
+def journal_line_target(cur, key):
+    """((account id, payment method id, supplier id, client id), error) for a tree row's id."""
+    kind, _, num = str(key or '').rpartition('-')
+    if not num.isdigit():
+        return None, 'Choose an account'
+    num = int(num)
+
+    def under(code, method=None, supplier=None, client=None):
+        cur.execute("SELECT id FROM finance_categories WHERE account_code = %s AND is_active = TRUE", (code,))
+        row = cur.fetchone()
+        return ((row['id'], method, supplier, client), None) if row else (None, 'Account %s not found' % code)
+
+    if kind == 'pm':
+        cur.execute("SELECT method_type, is_active FROM payment_methods WHERE id = %s", (num,))
+        pm = cur.fetchone()
+        if not pm or not pm['is_active']:
+            return None, 'Choose an active payment method'
+        return under('1102' if pm['method_type'] == 'bank' else '1101', method=num)
+    if kind == 'sup':
+        cur.execute("SELECT id FROM supplier WHERE id = %s", (num,))
+        return under(SUPPLIER_ACCOUNT, supplier=num) if cur.fetchone() else (None, 'Supplier not found')
+    if kind == 'cli':
+        cur.execute("SELECT id FROM client WHERE id = %s", (num,))
+        return under(CLIENT_ACCOUNT, client=num) if cur.fetchone() else (None, 'Client not found')
+    if kind:
+        return None, 'Choose an account'
+    account, error = posting_account(cur, num)
+    if error:
+        return None, error
+    cur.execute("SELECT account_code, category_name FROM finance_categories WHERE id = %s", (account,))
+    row = cur.fetchone()
+    if row['account_code'] in ('1101', '1102', CLIENT_ACCOUNT, SUPPLIER_ACCOUNT):
+        return None, 'Choose the payment method, client or supplier under %s %s' % (row['account_code'], row['category_name'])
+    return (account, None, None, None), None
+
+
+def post_journal_entry(cur, day, description, lines, reverses_id=None):
+    """
+    Book one entry: (entry id, error). The caller commits, and rolls back on an
+    error. lines are {'account': tree row id, 'debit', 'credit', 'memo'}; a line
+    left wholly blank is dropped. Every line is on one side, there are at least
+    two, and debits equal credits. A line on a payment method moves its balance
+    (debit in, credit out) and cannot take out more than is in it.
+    """
+    try:
+        day = day if hasattr(day, 'year') else datetime.strptime(str(day or ''), '%Y-%m-%d').date()
+    except ValueError:
+        return None, 'Choose the date'
+    kept = []
+    for n, l in enumerate(lines if isinstance(lines, list) else [], start=1):
+        if not isinstance(l, dict):
+            return None, 'Line %d is not a line' % n
+        try:
+            debit = Decimal(str(l.get('debit') or 0)).quantize(Decimal('0.01'))
+            credit = Decimal(str(l.get('credit') or 0)).quantize(Decimal('0.01'))
+        except ArithmeticError:
+            return None, 'Line %d: the amount is not a number' % n
+        if not l.get('account') and not debit and not credit:
+            continue
+        if debit < 0 or credit < 0:
+            return None, 'Line %d: the amount cannot be negative' % n
+        if debit and credit:
+            return None, 'Line %d: debit or credit, not both' % n
+        if not debit and not credit:
+            return None, 'Line %d: enter the amount' % n
+        target, error = journal_line_target(cur, l.get('account'))
+        if error:
+            return None, 'Line %d: %s' % (n, error)
+        kept.append((target, debit, credit, str(l.get('memo') or '').strip()[:300] or None))
+    if len(kept) < 2:
+        return None, 'An entry needs at least two lines'
+    total_debit, total_credit = sum(k[1] for k in kept), sum(k[2] for k in kept)
+    if total_debit != total_credit:
+        return None, 'The entry does not balance: debit %s, credit %s' % (f'{total_debit:,.2f}', f'{total_credit:,.2f}')
+
+    who, uid = session.get('name') or session.get('username') or 'System', session.get('user_id')
+    description = str(description or '').strip()[:500] or None
+    # ponytail: next number is MAX + 1; the unique key refuses the loser of a
+    # race (they save again). A counter row if Finance ever posts in parallel.
+    cur.execute("SELECT COALESCE(MAX(entry_number), 0) + 1 AS n FROM journal_entry")
+    number = cur.fetchone()['n']
+    cur.execute("""INSERT INTO journal_entry (entry_number, entry_date, description, reverses_id, created_by, created_by_name)
+                   VALUES (%s, %s, %s, %s, %s, %s)""", (number, day, description, reverses_id, uid, who))
+    entry_id = cur.lastrowid
+    for n, ((account, method, supplier, client), debit, credit, memo) in enumerate(kept, start=1):
+        cur.execute("""INSERT INTO journal_entry_line
+                       (entry_id, line_no, account_id, payment_method_id, supplier_id, client_id, debit, credit, memo)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (entry_id, n, account, method, supplier, client, debit, credit, memo))
+        if not method:
+            continue
+        cur.execute("SELECT method_name, current_balance FROM payment_methods WHERE id = %s FOR UPDATE", (method,))
+        pm = cur.fetchone()
+        before = Decimal(str(pm['current_balance'] or 0))
+        after = before + debit - credit
+        if credit and after < 0:
+            return None, 'Line %d: not enough in %s: %s available' % (n, pm['method_name'], f'{before:,.2f}')
+        cur.execute("UPDATE payment_methods SET current_balance = %s, updated_at = NOW() WHERE id = %s", (after, method))
+        cur.execute("""INSERT INTO payment_method_balance_history
+                       (payment_method_id, change_type, change_amount, previous_balance, new_balance, transaction_id, description, created_by)
+                       VALUES (%s, 'adjustment', %s, %s, %s, NULL, %s, %s)""",
+                    (method, debit - credit, before, after,
+                     ' - '.join(x for x in (journal_code(number), memo, description) if x)[:500], who[:100]))
+    return entry_id, None
+
+
+def reverse_journal_entry(cur, entry_id):
+    """A second entry, dated today, with the first one's lines the other way round: (entry id, error)."""
+    cur.execute("SELECT id, entry_number, description, reverses_id FROM journal_entry WHERE id = %s FOR UPDATE", (entry_id,))
+    entry = cur.fetchone()
+    if not entry:
+        return None, 'Entry not found'
+    if entry['reverses_id']:
+        return None, 'A reversal cannot be reversed; write a new entry instead'
+    cur.execute("SELECT entry_number FROM journal_entry WHERE reverses_id = %s", (entry_id,))
+    done = cur.fetchone()
+    if done:
+        return None, 'Already reversed by %s' % journal_code(done['entry_number'])
+    cur.execute("""SELECT account_id, payment_method_id, supplier_id, client_id, debit, credit, memo
+                   FROM journal_entry_line WHERE entry_id = %s ORDER BY line_no""", (entry_id,))
+    lines = [{'account': ('pm-%d' % l['payment_method_id'] if l['payment_method_id']
+                          else 'sup-%d' % l['supplier_id'] if l['supplier_id']
+                          else 'cli-%d' % l['client_id'] if l['client_id'] else str(l['account_id'])),
+              'debit': l['credit'], 'credit': l['debit'], 'memo': l['memo']} for l in cur.fetchall()]
+    code = journal_code(entry['entry_number'])
+    return post_journal_entry(cur, datetime.now().date(), ' - '.join(x for x in ('Reversal of %s' % code, entry['description']) if x),
+                              lines, reverses_id=entry_id)
+
+
+def journal_entry_rows(cur, entry_id=None, start=None, end=None, account_ids=None, method_ids=None,
+                       client_ids=None, supplier_ids=None):
+    """
+    Journal entry lines as rows of the Daily Journal, newest entry first, the
+    lines of an entry in their order. Filters as the list's: a group of
+    accounts finds the lines posted under it.
+    """
+    def ids(value):
+        return [int(x) for x in str(value or '').split(',') if x.strip().isdigit()]
+
+    q = """SELECT e.id, e.entry_number, e.entry_date, e.description, e.created_by_name, e.created_at,
+                  o.entry_number AS reverses_number, r.entry_number AS reversed_by_number,
+                  l.line_no, l.account_id, l.debit, l.credit, l.memo, l.payment_method_id, l.supplier_id, l.client_id,
+                  CONCAT_WS(' ', a.account_code, a.category_name) AS account_name, pm.method_name,
+                  c.client_name, co.company_name, COALESCE(NULLIF(s.company_name, ''), s.supplier_name) AS supplier_name
+           FROM journal_entry_line l JOIN journal_entry e ON e.id = l.entry_id
+           JOIN finance_categories a ON a.id = l.account_id
+           LEFT JOIN journal_entry o ON o.id = e.reverses_id
+           LEFT JOIN journal_entry r ON r.reverses_id = e.id
+           LEFT JOIN payment_methods pm ON pm.id = l.payment_method_id
+           LEFT JOIN client c ON c.id = l.client_id LEFT JOIN company co ON co.id = c.parent_company_id
+           LEFT JOIN supplier s ON s.id = l.supplier_id
+           WHERE 1 = 1"""
+    params = []
+    if entry_id:
+        q += " AND e.id = %s"
+        params.append(entry_id)
+    if start:
+        q += " AND e.entry_date >= %s"
+        params.append(start)
+    if end:
+        q += " AND e.entry_date <= %s"
+        params.append(end)
+    accounts = ids(account_ids)
+    for column, wanted in (('l.account_id', chart_with_descendants(cur, accounts) if accounts else []),
+                           ('l.payment_method_id', ids(method_ids)), ('l.client_id', ids(client_ids)),
+                           ('l.supplier_id', ids(supplier_ids))):
+        if wanted:
+            q += " AND %s IN (%s)" % (column, ','.join(['%s'] * len(wanted)))
+            params += wanted
+    cur.execute(q + " ORDER BY e.entry_date DESC, e.id DESC, l.line_no", params)
+    out = []
+    for l in cur.fetchall():
+        code = journal_code(l['entry_number'])
+        debit, credit = float(l['debit'] or 0), float(l['credit'] or 0)
+        out.append({
+            'id': None, 'journal_id': l['id'], 'kind': 'journal', 'serial_number': None, 'line_no': l['line_no'],
+            'transaction_code': code, 'transaction_type': 'journal', 'amount': debit or credit,
+            'debit': debit, 'credit': credit,
+            'payment_method_id': l['payment_method_id'], 'payment_method_name': l['method_name'],
+            'category_id': l['account_id'], 'category_name': l['account_name'],
+            'subcategory_id': None, 'subcategory_name': None,
+            'client_id': l['client_id'], 'client_name': l['client_name'], 'company_name': l['company_name'],
+            'supplier_id': l['supplier_id'], 'supplier_name': l['supplier_name'],
+            'sales_request_id': None, 'request_number': None,
+            'description': ' - '.join(x for x in (l['memo'], l['description']) if x), 'memo': l['memo'],
+            'entry_description': l['description'], 'reference_number': code,
+            'transaction_date': l['entry_date'].isoformat() if l['entry_date'] else None,
+            'status': 'approved', 'approved_by': l['created_by_name'],
+            'approved_at': l['created_at'].isoformat() if l['created_at'] else None,
+            'reverses': journal_code(l['reverses_number']) if l['reverses_number'] else None,
+            'reversed_by': journal_code(l['reversed_by_number']) if l['reversed_by_number'] else None,
+        })
+    return out
+
+
+@app.route('/api/finance/journal-entries/accounts', methods=['GET'])
+@perm('finance_txn.approve')
+def journal_entry_accounts():
+    """The accounts a journal entry line can be on: every postable row of the tree."""
+    conn, cur = connection()
+    try:
+        assign_supplier_accounts(cur)
+        assign_client_accounts(cur)
+        conn.commit()
+        return jsonify(success=True, accounts=journal_accounts(cur))
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route('/api/finance/journal-entries', methods=['POST'])
+@perm('finance_txn.approve')
+def create_journal_entry():
+    """Post a journal entry. It is on the books at once: whoever posts it is who approves."""
+    data = request.get_json(silent=True) or {}
+    conn, cur = connection()
+    try:
+        entry_id, error = post_journal_entry(cur, data.get('date'), data.get('description'), data.get('lines'))
+        if error:
+            conn.rollback()
+            return jsonify(success=False, error=error), 400
+        conn.commit()
+        return jsonify(success=True, id=entry_id, entry=journal_entry_rows(cur, entry_id=entry_id))
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route('/api/finance/journal-entries/<int:entry_id>', methods=['GET'])
+@perm('finance_txn.view')
+def get_journal_entry(entry_id):
+    """One entry's lines."""
+    conn, cur = connection()
+    try:
+        lines = journal_entry_rows(cur, entry_id=entry_id)
+    finally:
+        cur.close()
+        conn.close()
+    if not lines:
+        return jsonify(success=False, error='Entry not found'), 404
+    return jsonify(success=True, lines=lines, can_reverse=has('finance_txn.approve')
+                   and not lines[0]['reverses'] and not lines[0]['reversed_by'])
+
+
+@app.route('/api/finance/journal-entries/<int:entry_id>/reverse', methods=['POST'])
+@perm('finance_txn.approve')
+def reverse_journal_entry_route(entry_id):
+    """Reverse an entry with a second one. Once."""
+    conn, cur = connection()
+    try:
+        new_id, error = reverse_journal_entry(cur, entry_id)
+        if error:
+            conn.rollback()
+            return jsonify(success=False, error=error), 400
+        conn.commit()
+        return jsonify(success=True, id=new_id, entry=journal_entry_rows(cur, entry_id=new_id))
+    finally:
+        cur.close()
+        conn.close()
 
 
 # ----------------------- HELPER: Get Clients and Suppliers for Dropdowns -----------------------
@@ -30737,7 +31057,15 @@ def ledger_entries(cur, company_id=None, client_id=None):
                                     AND acct.account_code = %s
         WHERE ft.transaction_type = 'income' AND ft.status = 'approved'""" + where_pay, [CLIENT_ACCOUNT] + params)
     entries += [dict(r) for r in cur.fetchall()]
-    order = {'opening': 0, 'invoice': 1, 'refund': 2, 'payment': 3, 'refund_paid': 4}
+    # A journal entry's line on the client's own account.
+    cur.execute("""
+        SELECT e.entry_date AS day, 'journal' AS kind, l.id AS ref_id, NULL AS invoice_number, NULL AS sales_request_id,
+               c.parent_company_id AS company_id, c.id AS client_id, NULL AS method_type, e.entry_number,
+               CONCAT_WS(' - ', NULLIF(l.memo, ''), NULLIF(e.description, '')) AS description, l.debit, l.credit
+        FROM journal_entry_line l JOIN journal_entry e ON e.id = l.entry_id JOIN client c ON c.id = l.client_id
+        WHERE 1 = 1""" + (' AND c.parent_company_id = %s' if company_id else ' AND c.id = %s' if client_id else ''), params)
+    entries += [dict(r) for r in cur.fetchall()]
+    order = {'opening': 0, 'invoice': 1, 'refund': 2, 'payment': 3, 'refund_paid': 4, 'journal': 5}
     entries.sort(key=lambda r: (r['day'], order[r['kind']], r['ref_id']))
     for r in entries:
         r['debit'], r['credit'] = float(r['debit'] or 0), float(r['credit'] or 0)
@@ -30750,6 +31078,8 @@ def ledger_entries(cur, company_id=None, client_id=None):
             r['label'] = 'Refund R-%s' % r['invoice_number']
         elif r['kind'] == 'refund_paid':
             r['label'] = 'Refund paid back (bank)' if r['method_type'] == 'bank' else 'Refund paid back (cash)'
+        elif r['kind'] == 'journal':
+            r['label'] = 'Journal entry %s' % journal_code(r['entry_number'])
         else:
             r['label'] = 'Invoice %s' % r['invoice_number']
     return entries
@@ -31009,11 +31339,20 @@ def supplier_ledger_entries(cur, supplier_id=None):
         FROM finance_transactions ft LEFT JOIN payment_methods pm ON pm.id = ft.payment_method_id
         WHERE ft.transaction_type = 'expense' AND ft.status = 'approved'""" + where.format('ft'), params)
     entries += [dict(r) for r in cur.fetchall()]
-    order = {'opening': 0, 'purchase': 1, 'payment': 2}
+    # A journal entry's line on the supplier's own account.
+    cur.execute("""
+        SELECT e.entry_date AS day, 'journal' AS kind, l.id AS ref_id, l.supplier_id, NULL AS sales_request_id,
+               CONCAT_WS(' - ', NULLIF(l.memo, ''), NULLIF(e.description, '')) AS description, NULL AS method_type,
+               l.debit, l.credit, e.entry_number
+        FROM journal_entry_line l JOIN journal_entry e ON e.id = l.entry_id
+        WHERE l.supplier_id IS NOT NULL""" + where.format('l'), params)
+    entries += [dict(r) for r in cur.fetchall()]
+    order = {'opening': 0, 'purchase': 1, 'payment': 2, 'journal': 3}
     entries.sort(key=lambda r: (r['day'], order[r['kind']], r['ref_id']))
     for r in entries:
         r['debit'], r['credit'] = float(r['debit'] or 0), float(r['credit'] or 0)
         r['label'] = {'opening': 'Balance brought forward',
+                      'journal': 'Journal entry %s' % journal_code(r.get('entry_number') or 0),
                       'purchase': 'Supplied on SR-%s' % r['sales_request_id'],
                       'payment': 'Bank payment' if r['method_type'] == 'bank' else 'Cash payment'}[r['kind']]
     return entries

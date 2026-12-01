@@ -1390,6 +1390,7 @@ table.finance-table.sr-table { display: table; width: 100%; min-width: 640px; ma
                         <option value="">All Types</option>
                         <option value="income">Income</option>
                         <option value="expense">Expense</option>
+                        <option value="journal">Journal Entry</option>
                     </select>
                     <div class="filter-select2-wrap">
                         <select id="filterCategory" class="filter-multi" multiple="multiple">
@@ -1420,6 +1421,11 @@ table.finance-table.sr-table { display: table; width: 100%; min-width: 640px; ma
                     <button class="btn-pill btn-pill-danger" onclick="openAddExpenseModal()">
                         <i class="fas fa-minus"></i> Add Expense
                     </button>
+                    {% if can_post_journal %}
+                    <button class="btn-pill btn-pill-primary" onclick="openJournalEntryModal()">
+                        <i class="fas fa-book"></i> Journal Entry
+                    </button>
+                    {% endif %}
                 </div>
             </div>
             
@@ -1436,8 +1442,8 @@ table.finance-table.sr-table { display: table; width: 100%; min-width: 640px; ma
                         <th>Company</th>
                         <th>Supplier</th>
                         <th>Description</th>
-                        <th style="color: var(--success);">Plus (+)</th>
-                        <th style="color: var(--danger);">Minus (-)</th>
+                        <th>Debit</th>
+                        <th>Credit</th>
                         <th>Payment</th>
                         <th>Approved By</th>
                         <th>Actions</th>
@@ -2120,6 +2126,73 @@ table.finance-table.sr-table { display: table; width: 100%; min-width: 640px; ma
 </div>
 
 <!-- Add Transaction Modal -->
+<!-- Journal Entry (قيد يومية): George, 2026-12-01. Lines on any account of the tree, debit or credit, that balance. -->
+<style>
+/* Not .finance-table: that one is a scrolling block for the wide lists. */
+.je-table { width: 100%; border-collapse: collapse; }
+.je-table th { padding: 8px; font-size: 12px; font-weight: 700; color: var(--muted); text-align: start; border-bottom: 2px solid var(--border, #e2e8f0); }
+.je-table td { padding: 6px 8px; vertical-align: middle; border-bottom: 1px solid var(--border, #e2e8f0); font-size: 14px; }
+.je-table tfoot td { border-bottom: 0; border-top: 2px solid var(--border, #e2e8f0); }
+.je-lines input[type=number] { text-align: end; }
+.je-remove { border: 0; background: none; color: var(--danger); font-size: 22px; line-height: 1; padding: 4px 8px; cursor: pointer; }
+.je-remove:focus-visible { outline: 2px solid var(--danger); border-radius: 6px; }
+.je-balance { margin-top: 10px; font-weight: 700; color: var(--success); }
+.je-balance.off { color: var(--danger); }
+#journalEntryModal .select2-container { min-width: 220px; }
+@media (max-width: 767px) { .je-lines thead { display: none; } .je-lines tr { display: block; border-bottom: 1px solid #e2e8f0; padding: 6px 0; } .je-lines td { display: block; padding: 4px 0; border-bottom: 0; } .je-lines tfoot td:empty { display: none; } }
+</style>
+{% if can_post_journal %}
+<div class="modal fade" id="journalEntryModal" tabindex="-1">
+    <div class="modal-dialog modal-xl">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="fas fa-book mr-2"></i><span>Journal Entry</span></h5>
+                <button type="button" class="close" data-dismiss="modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-row">
+                    <div class="form-group-modern">
+                        <label for="jeDate">Date *</label>
+                        <input type="date" class="form-control" id="jeDate">
+                    </div>
+                    <div class="form-group-modern" style="flex: 2;">
+                        <label for="jeDescription">Description</label>
+                        <input type="text" class="form-control" id="jeDescription" maxlength="500">
+                    </div>
+                </div>
+                <table class="je-table je-lines">
+                    <thead>
+                        <tr>
+                            <th style="width: 36%;">Account *</th>
+                            <th>Description</th>
+                            <th style="width: 150px;">Debit</th>
+                            <th style="width: 150px;">Credit</th>
+                            <th style="width: 44px;"></th>
+                        </tr>
+                    </thead>
+                    <tbody id="jeLines"></tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="2">
+                                <button type="button" class="btn-pill btn-pill-outline" id="jeAddLine"><i class="fas fa-plus"></i> Add line</button>
+                            </td>
+                            <td style="text-align: end;"><b id="jeDebitTotal" data-no-i18n></b></td>
+                            <td style="text-align: end;"><b id="jeCreditTotal" data-no-i18n></b></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+                <div class="je-balance" id="jeBalance" role="status"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn-pill btn-pill-outline" data-dismiss="modal">Cancel</button>
+                <button type="button" class="btn-pill btn-pill-primary" id="jeSave"><i class="fas fa-save"></i> Save</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <div class="modal fade" id="addTransactionModal" tabindex="-1">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
@@ -3862,6 +3935,160 @@ function loadDeclinedTransactions() {
         });
 }
 
+// ===================== JOURNAL ENTRY (قيد يومية) =====================
+// George, 2026-12-01: an entry written by hand, on any accounts of the tree.
+var jeAccounts = [];
+function jeNumber(v) { var n = parseFloat(v); return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0; }
+function jeSide(tr, side) { return jeNumber(tr.find('.je-' + side).val()); }
+function jeAccountOptions() {
+    var html = '<option value=""></option>', group = null;
+    jeAccounts.forEach(function(a) {
+        if (a.group !== group) {
+            html += (group !== null ? '</optgroup>' : '') + '<optgroup label="' + escHtml(a.group) + '">';
+            group = a.group;
+        }
+        html += '<option value="' + escHtml(a.key) + '">' + escHtml(a.code + ' ' + a.name) + '</option>';
+    });
+    return html + (group !== null ? '</optgroup>' : '');
+}
+function jeAddLine() {
+    var tr = $('<tr>' +
+        '<td><select class="je-account" style="width: 100%;" aria-label="Account" data-no-i18n>' + jeAccountOptions() + '</select></td>' +
+        '<td><input type="text" class="form-control je-memo" maxlength="300" aria-label="Description"></td>' +
+        '<td><input type="number" class="form-control je-debit" step="0.01" min="0" inputmode="decimal" aria-label="Debit" placeholder="Debit"></td>' +
+        '<td><input type="number" class="form-control je-credit" step="0.01" min="0" inputmode="decimal" aria-label="Credit" placeholder="Credit"></td>' +
+        '<td><button type="button" class="je-remove" title="Remove line" aria-label="Remove line">&times;</button></td></tr>');
+    $('#jeLines').append(tr);
+    tr.find('.je-account').select2({ dropdownParent: $('#journalEntryModal'), width: '100%', placeholder: 'Choose an account' });
+}
+// Debit less credit of every other line: what this line has to close.
+function jeOpen(tr) {
+    var d = 0;
+    $('#jeLines tr').not(tr).each(function() { d += jeSide($(this), 'debit') - jeSide($(this), 'credit'); });
+    return Math.round(d * 100) / 100;
+}
+// The line the system filled keeps the entry balanced until its amount is typed over.
+function jeFill(tr) {
+    var open = jeOpen(tr);
+    tr.find('.je-debit').val(open < 0 ? (-open).toFixed(2) : '');
+    tr.find('.je-credit').val(open > 0 ? open.toFixed(2) : '');
+}
+function jeTotals() {
+    var debit = 0, credit = 0;
+    $('#jeLines tr').each(function() { debit += jeSide($(this), 'debit'); credit += jeSide($(this), 'credit'); });
+    var off = Math.round((debit - credit) * 100) / 100;
+    $('#jeDebitTotal').text(formatCurrency(debit));
+    $('#jeCreditTotal').text(formatCurrency(credit));
+    $('#jeBalance').toggleClass('off', off !== 0).html(off === 0
+        ? (debit ? '<i class="fas fa-check-circle"></i> <span>Balanced</span>' : '')
+        : '<i class="fas fa-exclamation-circle"></i> <span>Difference</span> <b data-no-i18n>' + formatCurrency(Math.abs(off)) + '</b>');
+}
+function openJournalEntryModal() {
+    fetch('/api/finance/journal-entries/accounts').then(r => r.json()).then(function(d) {
+        if (!d.success) { Swal.fire('Error', d.error || 'Could not load the accounts', 'error'); return; }
+        jeAccounts = d.accounts;
+        $('#jeDate').val(new Date().toISOString().split('T')[0]);
+        $('#jeDescription').val('');
+        $('#jeLines').empty();
+        jeAddLine();
+        jeAddLine();
+        jeTotals();
+        $('#journalEntryModal').modal('show');
+    });
+}
+$(document).on('click', '#jeAddLine', function() { jeAddLine(); });
+$(document).on('click', '#jeLines .je-remove', function() {
+    var tr = $(this).closest('tr');
+    // An entry has two lines at least: the last two are cleared, not removed.
+    if ($('#jeLines tr').length > 2) tr.remove();
+    else { tr.removeAttr('data-auto').find('input').val(''); tr.find('.je-account').val('').trigger('change.select2'); }
+    jeTotals();
+});
+// Choosing the account of a line with no amount yet: it takes what the others leave open.
+$(document).on('change', '#jeLines .je-account', function() {
+    var tr = $(this).closest('tr');
+    if ($(this).val() && !jeSide(tr, 'debit') && !jeSide(tr, 'credit') && jeOpen(tr)) {
+        $('#jeLines tr').removeAttr('data-auto');
+        jeFill(tr.attr('data-auto', '1'));
+    }
+    jeTotals();
+});
+$(document).on('input', '#jeLines .je-debit, #jeLines .je-credit', function() {
+    var tr = $(this).closest('tr').removeAttr('data-auto');
+    // A line is on one side.
+    if (jeNumber(this.value)) tr.find($(this).hasClass('je-debit') ? '.je-credit' : '.je-debit').val('');
+    var auto = $('#jeLines tr[data-auto]');
+    if (!auto.length) {
+        auto = $('#jeLines tr').not(tr).filter(function() {
+            return $(this).find('.je-account').val() && !jeSide($(this), 'debit') && !jeSide($(this), 'credit');
+        }).first().attr('data-auto', '1');
+    }
+    if (auto.length) jeFill(auto);
+    jeTotals();
+});
+$(document).on('click', '#jeSave', function() {
+    var btn = $(this).prop('disabled', true);
+    var lines = $('#jeLines tr').map(function() {
+        return { account: $(this).find('.je-account').val(), memo: $(this).find('.je-memo').val(),
+                 debit: jeSide($(this), 'debit'), credit: jeSide($(this), 'credit') };
+    }).get();
+    fetch('/api/finance/journal-entries', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: $('#jeDate').val(), description: $('#jeDescription').val(), lines: lines })
+    }).then(r => r.json()).then(function(d) {
+        btn.prop('disabled', false);
+        if (!d.success) { Swal.fire('Error', d.error || 'Could not save the entry', 'error'); return; }
+        $('#journalEntryModal').modal('hide');
+        Swal.fire({ icon: 'success', title: 'Entry posted', text: d.entry[0].transaction_code });
+        loadTransactions();
+        loadStatistics();
+    }).catch(function() { btn.prop('disabled', false); Swal.fire('Error', 'Could not save the entry', 'error'); });
+});
+// The account a line is on, with the payment method, client or supplier it names.
+function jeLineAccount(l) {
+    return [l.category_name, l.payment_method_name || l.client_name || l.supplier_name].filter(Boolean).join(' / ');
+}
+function viewJournalEntry(id) {
+    fetch('/api/finance/journal-entries/' + id).then(r => r.json()).then(function(d) {
+        if (!d.success) { Swal.fire('Error', d.error, 'error'); return; }
+        var e = d.lines[0], debit = 0, credit = 0;
+        var rows = d.lines.map(function(l) {
+            debit += l.debit; credit += l.credit;
+            return '<tr><td style="text-align: start;"><bdi data-no-i18n>' + escHtml(jeLineAccount(l)) + '</bdi></td><td style="text-align: start;">' +
+                escHtml(l.memo || '') + '</td><td style="text-align: end;">' + (l.debit ? formatCurrency(l.debit) : '') +
+                '</td><td style="text-align: end;">' + (l.credit ? formatCurrency(l.credit) : '') + '</td></tr>';
+        }).join('');
+        var linked = e.reversed_by ? '<span>Reversed by</span> <bdi>' + escHtml(e.reversed_by) + '</bdi>'
+                   : e.reverses ? '<span>Reverses</span> <bdi>' + escHtml(e.reverses) + '</bdi>' : '';
+        Swal.fire({
+            title: e.transaction_code, width: 780,
+            html: '<div style="text-align: start; font-size: 14px; margin-bottom: 10px;"><b>' + escHtml(e.transaction_date || '') + '</b>' +
+                  (e.entry_description ? ' &middot; ' + escHtml(e.entry_description) : '') +
+                  '<br><small style="color: var(--muted);"><span>Posted by</span> ' + escHtml(e.approved_by || '-') + (linked ? ' &middot; ' + linked : '') + '</small></div>' +
+                  '<table class="je-table"><thead><tr><th>Account</th><th>Description</th><th style="text-align: end;">Debit</th><th style="text-align: end;">Credit</th></tr></thead><tbody>' +
+                  rows + '</tbody><tfoot><tr><td colspan="2" style="text-align: end;"><b>Total</b></td><td style="text-align: end;"><b>' +
+                  formatCurrency(debit) + '</b></td><td style="text-align: end;"><b>' + formatCurrency(credit) + '</b></td></tr></tfoot></table>',
+            showCancelButton: true, cancelButtonText: 'Close',
+            showConfirmButton: !!d.can_reverse, confirmButtonText: 'Reverse entry', confirmButtonColor: '#dc2626'
+        }).then(function(result) { if (result.isConfirmed) reverseJournalEntry(id); });
+    });
+}
+function reverseJournalEntry(id) {
+    Swal.fire({
+        icon: 'warning', title: 'Reverse this entry?',
+        text: 'A second entry is posted today with the same lines the other way round. Both stay in the journal.',
+        showCancelButton: true, confirmButtonText: 'Reverse entry', confirmButtonColor: '#dc2626'
+    }).then(function(result) {
+        if (!result.isConfirmed) return;
+        fetch('/api/finance/journal-entries/' + id + '/reverse', { method: 'POST' }).then(r => r.json()).then(function(d) {
+            if (!d.success) { Swal.fire('Error', d.error, 'error'); return; }
+            Swal.fire({ icon: 'success', title: 'Entry reversed', text: d.entry[0].transaction_code });
+            loadTransactions();
+            loadStatistics();
+        });
+    });
+}
+
 // A leg posted to 1101 / 1102 is half of a transfer between payment methods, not income or expense.
 function isTransferLeg(t) {
     return /^110[12] /.test(t.category_name || '');
@@ -3869,10 +4096,15 @@ function isTransferLeg(t) {
 // The account a transaction is under; a transfer leg names where the money went or came from.
 function accountLabel(t) {
     const name = escHtml(t.category_name || '-');
-    if (!isTransferLeg(t)) return name;
+    if (t.kind === 'journal' || !isTransferLeg(t)) return name;
     return (t.transaction_type === 'income' ? 'From ' : 'To ') + name;
 }
 function typeBadge(t) {
+    if (t.kind === 'journal') {
+        return '<span class="type-badge transfer" style="white-space: nowrap;" title="Journal entry written by Finance"><i class="fas fa-book mr-1"></i><span>Journal Entry</span></span>' +
+               (t.reversed_by ? '<br><small style="color: var(--muted);"><span>Reversed by</span> <bdi>' + escHtml(t.reversed_by) + '</bdi></small>'
+                : t.reverses ? '<br><small style="color: var(--muted);"><span>Reverses</span> <bdi>' + escHtml(t.reverses) + '</bdi></small>' : '');
+    }
     if (t.kind === 'invoice' || t.kind === 'refund') {
         return '<span class="type-badge transfer" title="Posted by Finance: on the client\'s account, no money moved"><i class="fas fa-file-invoice mr-1"></i>' +
                (t.kind === 'invoice' ? 'Invoice' : 'Refund') + '</span>';
@@ -3895,15 +4127,21 @@ function renderApprovedTransactions(transactions) {
     
     transactions.forEach(t => {
         const doc = t.kind === 'invoice' || t.kind === 'refund';
-        // An invoice adds to what the client owes, a refund takes off it; neither is cash.
-        const plusAmount = t.transaction_type === 'income' ? `<strong style="color: var(--success);">${formatCurrency(t.amount)}</strong>`
+        const journal = t.kind === 'journal';
+        // Debit and credit of the account the row names (Ahmed, 2026-12-01): an
+        // expense debits its account and money in credits it, the payment method
+        // taking the other side. An invoice debits the client (1103), a refund
+        // credits them; neither is cash. A journal entry's line is as written.
+        const debitAmount = journal ? (t.debit ? `<strong>${formatCurrency(t.debit)}</strong>` : '-')
+            : t.transaction_type === 'expense' ? `<strong style="color: var(--danger);">${formatCurrency(t.amount)}</strong>`
             : (t.kind === 'invoice' ? `<span style="color: var(--muted);" title="On the client's account (1103)">${formatCurrency(t.amount)}</span>` : '-');
-        const minusAmount = t.transaction_type === 'expense' ? `<strong style="color: var(--danger);">${formatCurrency(t.amount)}</strong>`
+        const creditAmount = journal ? (t.credit ? `<strong>${formatCurrency(t.credit)}</strong>` : '-')
+            : t.transaction_type === 'income' ? `<strong style="color: var(--success);">${formatCurrency(t.amount)}</strong>`
             : (t.kind === 'refund' ? `<span style="color: var(--muted);" title="Credited to the client (1103)">${formatCurrency(t.amount)}</span>` : '-');
         tbody.append(`
             <tr>
                 <td><span style="background: linear-gradient(135deg, var(--primary) 0%, var(--primary-hover) 100%); color: white; padding: 4px 10px; border-radius: 6px; font-weight: 700;">${t.serial_number || '-'}</span></td>
-                <td><code style="background: #f1f5f9; padding: 4px 8px; border-radius: 4px;">${t.transaction_code}</code></td>
+                <td><code style="background: #f1f5f9; padding: 4px 8px; border-radius: 4px; white-space: nowrap;">${t.transaction_code}</code></td>
                 <td>${t.transaction_date || '-'}</td>
                 <td>${typeBadge(t)}</td>
                 <td><strong>${accountLabel(t)}</strong></td>
@@ -3912,15 +4150,16 @@ function renderApprovedTransactions(transactions) {
                 <td>${t.company_name || '-'}</td>
                 <td>${t.supplier_name || '-'}</td>
                 <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${t.description || '-'}</td>
-                <td>${plusAmount}</td>
-                <td>${minusAmount}</td>
+                <td>${debitAmount}</td>
+                <td>${creditAmount}</td>
                 <td>${doc ? '<span style="color: var(--muted);">On account</span>' : (t.payment_method_name || '-')}</td>
                 <td>
                     <span style="color: var(--success);">${t.approved_by || '-'}</span>
                     ${t.approved_at ? `<br><small style="color: var(--muted);">${t.approved_at.split('T')[0]}</small>` : ''}
                 </td>
                 <td>
-                    ${doc ? `<button class="btn-pill btn-pill-outline" style="padding: 6px 10px; font-size: 11px;" data-invoice-id="${t.invoice_id}" title="Open the invoice"><i class="fas fa-eye"></i></button>`
+                    ${journal ? `<button class="btn-pill btn-pill-outline" style="padding: 6px 10px; font-size: 11px;" onclick="viewJournalEntry(${t.journal_id})" title="Open the entry"><i class="fas fa-eye"></i></button>`
+                    : doc ? `<button class="btn-pill btn-pill-outline" style="padding: 6px 10px; font-size: 11px;" data-invoice-id="${t.invoice_id}" title="Open the invoice"><i class="fas fa-eye"></i></button>`
                           : `<button class="btn-pill btn-pill-outline" style="padding: 6px 10px; font-size: 11px;" onclick="viewTransaction(${t.id})"><i class="fas fa-eye"></i></button>`}
                 </td>
             </tr>
@@ -4871,6 +5110,7 @@ function openLedger(node) {
             const ref = r.source === 'invoice'
                 ? '<a href="#" data-invoice-id="' + r.source_id + '">' + escHtml(r.ref) + '</a>'
                 : r.source === 'txn' ? '<a href="#" onclick="viewTransaction(' + r.source_id + '); return false;">' + escHtml(r.ref) + '</a>'
+                : r.source === 'journal' ? '<a href="#" onclick="viewJournalEntry(' + r.source_id + '); return false;">' + escHtml(r.ref) + '</a>'
                 : escHtml(r.ref);   // a supplier purchase or balance brought forward
             return '<tr><td>' + escHtml(r.day || '') + '</td><td>' + ref + '</td><td><bdi>' + escHtml(r.account + ' ' + r.account_name) +
                 '</bdi></td><td>' + escHtml(r.description || '') + '</td><td style="text-align:end">' + (r.debit ? formatCurrency(r.debit) : '') +

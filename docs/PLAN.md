@@ -1721,3 +1721,41 @@ receipt, and the picker showed "Unknown" for suppliers without a company.
   group under their person on Expense Approval.
 - Test: `test_custody.py` (line and Finance stage, notification details, CEO
   fallback).
+
+## Journal entries written by hand (George, 2026-12-01)
+
+George asked for Daftra's "add journal entry" screen: any accounts of the
+tree, debit and credit, more than two lines, straight to the trial balance.
+Ahmed: it lives on the Daily Journal beside Add Income / Add Expense, and the
+journal reads in DR / CR.
+
+- Tables (`journal_entry_migration.sql`): `journal_entry` (entry_number
+  unique, entry_date, description, reverses_id unique, created_by) and
+  `journal_entry_line` (account_id, payment_method_id / supplier_id /
+  client_id, debit, credit, memo; a CHECK keeps a line on one side).
+- `chart_journal` reads the lines with everything else, so the tree, trial
+  balance, ledger, income statement and balance sheet need no change.
+  `ledger_entries` and `supplier_ledger_entries` gain a `journal` kind for
+  lines on a client or supplier; `chart_journal` skips that kind there so it
+  is counted once.
+- `journal_accounts(cur)`: postable rows flattened from `chart_tree` (leaves;
+  `pm-N`, `cli-N`, `sup-N` under 1101/1102, 1103, 2101). The key is the tree
+  row's id; `journal_line_target` turns it back into (account, method,
+  supplier, client).
+- `post_journal_entry` validates (Decimal, 2 places), numbers the entry,
+  writes the lines, and for a line on a payment method updates
+  `current_balance` and `payment_method_balance_history` (`adjustment`).
+  `reverse_journal_entry` posts the mirror through the same function.
+- Routes: `GET /api/finance/journal-entries/accounts`, `POST
+  /api/finance/journal-entries`, `POST .../<id>/reverse` on
+  `finance_txn.approve` (it posts without a second approval, so it takes the
+  approver's permission); `GET .../<id>` on `finance_txn.view`.
+- `GET /api/finance/transactions?status=approved` merges entry lines as rows
+  (`kind: journal`), honouring the account, method, client, supplier and date
+  filters; `type=journal` shows only them.
+- Page (`finance_management.html`): Journal Entry modal (`je*` functions),
+  the entry viewer with Reverse, Debit / Credit columns on the Daily Journal,
+  ledger links to the entry. Arabic strings in ar.js.
+- No edit: a saved entry is reversed instead. No period close exists yet.
+- Test: `tests/test_journal_entries.py`.
+

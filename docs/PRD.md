@@ -420,3 +420,40 @@ of its clients, and each client's balance equals their statement.
 
 Done when: November's closing balances equal December's opening balances, and
 every column's debit total equals its credit total.
+
+## Journal entries written by hand
+
+- On the Daily Journal, beside Add Income and Add Expense, whoever approves
+  finance transactions has a Journal Entry button (قيد يومية). The entry has a
+  date, a description, and two or more lines; "Add line" adds another.
+- Each line names one account, chosen from every account of the Finance Tree
+  that takes postings: the accounts themselves, and each payment method, each
+  client and each supplier under theirs. A line has a debit or a credit, never
+  both, and its own note.
+- The entry balances by itself as it is written: when an account is chosen on
+  a line with no amount, the line takes what the other lines leave open, on
+  the side that closes it, and follows the other amounts until it is typed
+  over. The totals and the difference show under the lines.
+- An entry is saved only when debits equal credits, every line has an account
+  and an amount, and there are at least two lines. It is on the books at once:
+  the Finance Tree, the trial balance, each account's ledger, the income
+  statement and the balance sheet.
+- A line on a payment method moves that method's balance (debit in, credit
+  out) and cannot take out more than is in it. A line on a client or a
+  supplier shows on their statement and in what they owe or are owed.
+- An entry is numbered (JE-000001) and never edited or deleted. A wrong one is
+  reversed: a second entry, dated the day of the reversal, with the same lines
+  the other way round. An entry is reversed once; a reversal is not reversed.
+- The Daily Journal lists every entry, a row a line, with the rest of the
+  day's movements, and reads in Debit and Credit instead of Plus and Minus:
+  each row's amount is on the side of the account the row names. An expense
+  debits its account; money received credits its account (the payment method
+  takes the other side); an invoice debits the client and a refund credits
+  them. The list can be filtered to journal entries only.
+
+Out of scope: editing a saved entry, closing a period, recurring entries,
+cost centres, attachments on an entry.
+
+Done when: an entry of three lines moves exactly those three accounts on the
+Finance Tree, the trial balance still balances, and reversing it puts every
+balance back.

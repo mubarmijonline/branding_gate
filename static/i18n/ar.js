@@ -4665,5 +4665,20 @@ window.BG_AR = {
   "direct manager": "المدير المباشر",
   "or above:": "أو اللي فوقه:",
   "or": "أو",
-  "you": "حضرتك"
+  "you": "حضرتك",
+  "Journal Entry": "قيد يومية",
+  "Remove line": "حذف السطر",
+  "Balanced": "القيد متزن",
+  "Entry posted": "تم ترحيل القيد",
+  "Entry reversed": "تم عكس القيد",
+  "Reverse entry": "عكس القيد",
+  "Reverse this entry?": "عكس هذا القيد؟",
+  "A second entry is posted today with the same lines the other way round. Both stay in the journal.": "هيتسجل قيد تاني بتاريخ النهارده بنفس السطور معكوسة. القيدين بيفضلوا في دفتر اليومية.",
+  "Reversed by": "اتعكس بالقيد",
+  "Reverses": "عكس للقيد",
+  "Open the entry": "فتح القيد",
+  "Could not save the entry": "تعذر حفظ القيد",
+  "Could not load the accounts": "تعذر تحميل الحسابات",
+  "Journal entry written by Finance": "قيد يومية كتبته المالية",
+  "Date *": "التاريخ *"
 };
