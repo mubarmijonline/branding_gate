@@ -151,6 +151,11 @@
     .modal-footer { flex-wrap: wrap; gap: 8px; }
     .modal-footer .btn { flex: 1 1 auto; margin: 0; }
 }
+.ii-waiting { border-inline-start: 4px solid #f59e0b; margin-bottom: 16px; }
+.ii-waiting-list { list-style: none; margin: 0; padding: 0; }
+.ii-waiting-list li { padding: 6px 0; border-top: 1px solid #eef0f4; font-size: 14px; }
+.ii-waiting-list li:first-child { border-top: 0; }
+.ii-waiting-list em { font-style: normal; font-weight: 700; color: #b45309; margin-inline-start: 6px; }
 </style>
 {% endblock %}
 
@@ -187,6 +192,14 @@
         <div class="ii-codes" id="ii_codes" hidden>
             <div class="ii-codes-title"><i class="fas fa-tags"></i> Stock by code</div>
             <div class="ii-codes-list" id="ii_codes_list"></div>
+        </div>
+    </div>
+
+    <div class="ii-card ii-waiting" id="ii_waiting" hidden>
+        <div class="ii-card-body">
+            <h2 class="ii-section-title"><i class="fas fa-hourglass-half"></i>Waiting for Finance</h2>
+            <p class="text-muted mb-2" style="font-size: 13px;">This item's stock is on the books (1105), so a movement counts once Finance approves it.</p>
+            <ul class="ii-waiting-list" id="ii_waiting_list"></ul>
         </div>
     </div>
 
@@ -493,6 +506,8 @@
     function loadSuppliers() {
         const select = $('ii_supplier');
         if (!select) return;
+        // Regular stock bought is booked on its supplier's account, so it names one.
+        if (item && !item.is_credit_item) select.options[0].textContent = 'Choose the supplier';
         fetch('/api/suppliers/simple').then(r => r.json()).then(data => {
             (data.suppliers || data || []).forEach(supplier => {
                 if (!supplier || !supplier.id) return;
@@ -504,6 +519,32 @@
             });
         }).catch(() => {});
     }
+
+    // What waits for Finance on this item, and what Finance declined lately.
+    function loadWaiting() {
+        return fetch('/api/inventory/movement-requests?item_id=' + ITEM_ID).then(r => r.json()).then(d => {
+            const box = $('ii_waiting');
+            const rows = (d.success && d.requests) || [];
+            box.hidden = !rows.length;
+            const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+            $('ii_waiting_list').innerHTML = rows.map(r =>
+                '<li class="' + r.status + '"><span class="badge ' + (r.direction === 'in' ? 'badge-success' : 'badge-warning') + '">' + esc(r.label) + '</span> ' +
+                '<b>' + esc(r.quantity) + '</b> <span>' + esc(r.unit || '') + '</span>' +
+                (r.supplier_name ? ' &middot; <span data-no-i18n>' + esc(r.supplier_name) + '</span>' : '') +
+                ' &middot; <span data-no-i18n>' + esc(r.requested_by_name || '') + '</span> ' +
+                (r.status === 'pending'
+                    ? '<em>Waiting for Finance</em>' + (r.mine ? ' <button type="button" class="btn btn-link btn-sm p-0 ml-2" data-withdraw="' + r.id + '">Withdraw</button>' : '')
+                    : '<em class="text-danger">Declined by Finance</em> <span data-no-i18n>' + esc(r.decision_note || '') + '</span>') + '</li>').join('');
+        }).catch(() => {});
+    }
+    document.addEventListener('click', event => {
+        const id = event.target && event.target.getAttribute && event.target.getAttribute('data-withdraw');
+        if (!id) return;
+        fetch('/api/inventory/movement-requests/' + id + '/cancel', { method: 'POST' }).then(r => r.json()).then(d => {
+            if (!d.success) Swal.fire('Error', d.error || 'Could not withdraw it.', 'error');
+            loadWaiting();
+        });
+    });
 
     function submitStock(event) {
         event.preventDefault();
@@ -541,6 +582,11 @@
             $('ii_note').value = '';
             $('ii_lot').value = '';
             if ($('ii_cost')) $('ii_cost').value = '';
+            // A regular item's movement waits for Finance: nothing has moved yet.
+            if (result.pending) {
+                Swal.fire({ icon: 'info', title: 'Sent to Finance', text: 'The stock moves once Finance approves.' });
+                return loadWaiting();
+            }
             Swal.fire({
                 toast: true, position: 'top-end', timer: 2600, showConfirmButton: false, icon: 'success',
                 title: kind === 'in' ? 'Stock in recorded' : 'Stock out recorded',
@@ -613,6 +659,7 @@
         if ($('ii_edit_save')) $('ii_edit_save').addEventListener('click', saveEdit);
         if ($('ii_delete_btn')) $('ii_delete_btn').addEventListener('click', confirmDelete);
         load().then(loadSuppliers);
+        loadWaiting();
     });
 })();
 </script>

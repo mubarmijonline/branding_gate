@@ -401,8 +401,9 @@
 .fq-head-actions { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .fq-paidfrom { margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 700; color: #334155; }
 .fq-paidfrom select { min-width: 220px; height: 40px; border-radius: 10px; font-weight: 600; }
-.fq-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; padding: 18px 32px; }
-@media (max-width: 1100px) { .fq-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fq-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 18px 32px; }
+@media (max-width: 1300px) { .fq-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .fq-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .fq-card { display: flex; gap: 12px; align-items: center; text-align: start; background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; cursor: pointer; transition: var(--transition); }
 .fq-card:hover { border-color: #c7d2fe; box-shadow: 0 6px 18px rgba(79,70,229,.10); transform: translateY(-1px); }
 .fq-card > i { width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: #eef2ff; color: #4f46e5; font-size: 18px; flex: none; }
@@ -498,7 +499,7 @@
             <div class="fq-head-actions">
                 <label class="fq-paidfrom"><span><i class="fas fa-wallet"></i> Money is paid from</span>
                     <select class="form-control" id="faPaidFrom"></select></label>
-                <button class="btn-pill btn-pill-outline" type="button" onclick="loadPendingApprovals(); loadSupplierAssignments(); loadExpenseTracking();"><i class="fas fa-sync"></i> Refresh</button>
+                <button class="btn-pill btn-pill-outline" type="button" onclick="loadPendingApprovals(); loadSupplierAssignments(); loadStockMovements(); loadExpenseTracking();"><i class="fas fa-sync"></i> Refresh</button>
             </div>
         </div>
 
@@ -508,6 +509,8 @@
                 <div><span>Staff expenses</span><b id="cardExpN">0</b><small id="cardExpT">EGP 0.00</small></div></button>
             <button type="button" class="fq-card" data-go="supplier-assignments"><i class="fas fa-truck-loading"></i>
                 <div><span>Supplier assignments</span><b id="cardSaN">0</b><small id="cardSaT">EGP 0.00</small></div></button>
+            <button type="button" class="fq-card" data-go="stock-movements"><i class="fas fa-boxes"></i>
+                <div><span>Stock movements</span><b id="cardStN">0</b><small id="cardStT">EGP 0.00</small></div></button>
             <button type="button" class="fq-card" data-go="balance-requests"><i class="fas fa-hand-holding-usd"></i>
                 <div><span>Custody requests</span><b id="cardReqN">0</b><small id="cardReqT">EGP 0.00</small></div></button>
             <button type="button" class="fq-card" data-go="expense-tracking"><i class="fas fa-file-invoice-dollar"></i>
@@ -523,6 +526,9 @@
             </button>
             <button class="approval-tab" data-tab="supplier-assignments" type="button">
                 <i class="fas fa-truck-loading"></i> Supplier Assignments <span class="badge" id="badgeAssign">0</span>
+            </button>
+            <button class="approval-tab" data-tab="stock-movements" type="button">
+                <i class="fas fa-boxes"></i> Stock Movements <span class="badge" id="badgeStock">0</span>
             </button>
             <button class="approval-tab" data-tab="balance-requests" type="button">
                 <i class="fas fa-hand-holding-usd"></i> Custody Requests <span class="badge" id="badgeReq">0</span>
@@ -578,6 +584,20 @@
                 <span class="sa-hint"><i class="fas fa-info-circle"></i> Approving puts the item with the supplier: its cost becomes owed to them under 2101.</span>
             </div>
             <div class="approval-list" id="supplierAssignmentsList"></div>
+        </div>
+
+        <!-- Stock movements: regular inventory moves once Finance approves (2026-12-01) -->
+        <div class="tab-panel" id="tab-stock-movements">
+            <div class="sa-bar">
+                <select class="form-control" id="stStatus" style="max-width: 220px;">
+                    <option value="pending">Waiting for approval</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Declined</option>
+                    <option value="all">All</option>
+                </select>
+                <span class="sa-hint"><i class="fas fa-info-circle"></i> Approving moves the stock and books it at cost on 1105 المخزون.</span>
+            </div>
+            <div class="approval-list" id="stockMovementsList"></div>
         </div>
 
         <!-- Tab: Balance Requests -->
@@ -778,6 +798,7 @@ $(document).ready(function() {
         $('#tab-' + tab).addClass('active');
         
         if (tab === 'supplier-assignments') loadSupplierAssignments();
+        if (tab === 'stock-movements') loadStockMovements();
         // Load data when switching to transfer tab
         if (tab === 'transfer') {
             loadPaymentMethodsForTransfer();
@@ -792,6 +813,7 @@ $(document).ready(function() {
     $('#btnConfirmApproval').on('click', confirmApproval);
 
     loadSupplierAssignments();
+    loadStockMovements();
     // ?tab=supplier-assignments (from a notification) opens that tab.
     var wanted = new URLSearchParams(location.search).get('tab');
     if (wanted) $('.approval-tab[data-tab="' + wanted + '"]').trigger('click');
@@ -859,6 +881,67 @@ function decideAssignment(id, approve) {
                 .catch(function (xhr) { Swal.showValidationMessage((xhr.responseJSON || {}).error || 'Failed'); });
         }
     }).then(function (r) { if (r.isConfirmed) loadSupplierAssignments(); });
+}
+
+// ---- Stock movements: the warehouse asks, Finance approves, then the stock moves and is on 1105 ----
+$(document).on('change', '#stStatus', loadStockMovements);
+var ST_ACCOUNTS = { '1105': '1105 المخزون', '5101': '5101 تكلفة البضاعة المباعة', '5102': '5102 فرق جرد هالك المخزون', '3103': '3103 الارباح او الخسائر المرحلة' };
+function loadStockMovements() {
+    var T = window.bgT || String, esc = faEsc;
+    $.getJSON('/api/finance/inventory-movements', { status: $('#stStatus').val() || 'pending' }).done(function (d) {
+        $('#badgeStock').text((d.counts || {}).pending || 0);
+        if (($('#stStatus').val() || 'pending') === 'pending') {
+            faCard(d.requests.length, d.requests.reduce(function (a, r) { return a + (r.total || 0); }, 0), 'cardStN', 'cardStT');
+        }
+        var box = $('#stockMovementsList');
+        if (!d.requests.length) {
+            box.html('<div class="empty-state"><i class="fas fa-check-circle"></i><h3>' + T('Nothing here') + '</h3></div>');
+            return;
+        }
+        box.html(d.requests.map(function (r) {
+            var state = { pending: T('Waiting for approval'), approved: T('Approved'), rejected: T('Declined'), cancelled: T('Withdrawn') }[r.status];
+            var account = function (code) {
+                return code === '2101' ? esc([r.supplier_account || '2101', r.supplier_name].filter(Boolean).join(' ')) : esc(ST_ACCOUNTS[code] || code);
+            };
+            var booking = r.debit
+                ? '<span>' + T('Debit') + '</span> <bdi data-no-i18n>' + account(r.debit) + '</bdi> &middot; <span>' + T('Credit') + '</span> <bdi data-no-i18n>' + account(r.credit) + '</bdi>'
+                : '<span>' + T('No entry: the stock stays ours') + '</span>';
+            var from = r.opening ? T('Opening stock') : r.from_request ? T('From a sales request') : '';
+            return '<div class="approval-item sa-item" style="display:block;">' +
+                '<div class="sa-top"><div><span class="badge ' + (r.direction === 'in' ? 'badge-success' : 'badge-warning') + '">' + T(r.label) + '</span> ' +
+                    '<b data-no-i18n>' + esc(r.item_name) + '</b> <span class="sa-muted" data-no-i18n>' + esc([r.item_code, r.entity_name].filter(Boolean).join(' / ')) + '</span>' +
+                    '<div class="sa-muted mt-1"><i class="fas fa-user"></i> <span data-no-i18n>' + esc(r.requested_by_name || '-') + ' &middot; ' + faWhen(r.requested_at) + '</span>' +
+                        (r.supplier_name ? ' &middot; <i class="fas fa-truck"></i> <span data-no-i18n>' + esc(r.supplier_name) + '</span>' : '') +
+                        (from ? ' &middot; ' + from : '') + (r.lot_code ? ' &middot; <span data-no-i18n>' + esc(r.lot_code) + '</span>' : '') + '</div></div>' +
+                    '<div style="text-align: end;"><b data-no-i18n>' + esc(r.quantity + ' ' + (r.unit || '')) + '</b> <span class="sa-muted" data-no-i18n>&times; ' + formatCurrency(r.unit_cost) + '</span>' +
+                        '<div style="font-size: 17px;"><b data-no-i18n>' + formatCurrency(r.total) + '</b></div>' +
+                        '<div class="sa-muted"><span>' + T('In stock now') + '</span> <b data-no-i18n>' + r.stock_now + '</b></div></div></div>' +
+                '<div class="sa-top mt-2"><div class="sa-muted"><i class="fas fa-book"></i> ' + booking + '</div>' +
+                    '<div><span class="sa-state ' + r.status + '">' + state + (r.decided_by_name ? ' &middot; ' + esc(r.decided_by_name) : '') + '</span> ' +
+                    (r.waiting_on ? bgWaitingOn(r.waiting_on) : '') + '</div></div>' +
+                (r.notes ? '<div class="sa-note"><i class="fas fa-comment-dots"></i> <span data-no-i18n>' + esc(r.notes) + '</span></div>' : '') +
+                (r.decision_note ? '<div class="sa-note"><i class="fas fa-reply"></i> <span data-no-i18n>' + esc(r.decision_note) + '</span></div>' : '') +
+                (r.status === 'pending' && d.can_decide ? '<div class="sa-actions">' +
+                    '<button class="btn-pill btn-pill-danger" onclick="decideStock(' + r.id + ', false)"><i class="fas fa-times"></i> ' + T('Decline') + '</button>' +
+                    '<button class="btn-pill btn-pill-success" onclick="decideStock(' + r.id + ', true)"><i class="fas fa-check"></i> ' + T('Approve') + '</button></div>' : '') +
+                '</div>';
+        }).join(''));
+    });
+}
+function decideStock(id, approve) {
+    var T = window.bgT || String;
+    Swal.fire({
+        title: approve ? T('Approve this stock movement?') : T('Decline this request?'),
+        input: 'textarea', inputLabel: approve ? T('Note (optional)') : T('Reason (the warehouse reads this)'),
+        inputValidator: function (v) { return approve || (v && v.trim()) ? undefined : T('A reason is required'); },
+        showCancelButton: true, confirmButtonText: approve ? T('Approve') : T('Decline'),
+        confirmButtonColor: approve ? '#10b981' : '#ef4444', showLoaderOnConfirm: true,
+        preConfirm: function (v) {
+            return $.ajax({ url: '/api/finance/inventory-movements/' + id + '/' + (approve ? 'approve' : 'reject'), method: 'POST',
+                            contentType: 'application/json', data: JSON.stringify(approve ? { notes: v || '' } : { reason: (v || '').trim() }) })
+                .catch(function (xhr) { Swal.showValidationMessage((xhr.responseJSON || {}).error || 'Failed'); });
+        }
+    }).then(function (r) { if (r.isConfirmed) loadStockMovements(); });
 }
 
 // ===== The inbox: what waits for Finance, by kind =====

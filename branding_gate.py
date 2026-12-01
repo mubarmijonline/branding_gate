@@ -3357,7 +3357,9 @@ def approvals_waiting_counts():
                      "SELECT (SELECT COUNT(*) FROM user_expense_tracking WHERE status = 'manager_approved') + "
                      "(SELECT COUNT(*) FROM expense_tracking WHERE status = 'manager_approved') AS n"),
                     (SUPPLIER_ASSIGNMENT_APPROVE,
-                     "SELECT COUNT(*) AS n FROM supplier_assignment_request WHERE status = 'pending'")):
+                     "SELECT COUNT(*) AS n FROM supplier_assignment_request WHERE status = 'pending'"),
+                    (INVENTORY_APPROVE,
+                     "SELECT COUNT(*) AS n FROM inventory_movement_request WHERE status = 'pending'")):
                 if has(code):
                     cur.execute(sql)
                     counts['finance'] += cur.fetchone()['n']
@@ -24544,25 +24546,25 @@ def add_inventory_item():
                               note='Added again, so the retired item was restored')
             held = float(retired_item['quantity_in_stock'] or 0)
             revived_quantity = int(data.get('quantity_in_stock', 0) or 0) if held <= 0 else 0
+            waiting = []
             if revived_quantity > 0:
-                cur.execute("""
-                    INSERT INTO inventory_transactions
-                    (item_id, entity_id, transaction_type, quantity, unit_cost, total_cost,
-                     reference_type, notes, performed_by)
-                    VALUES (%s, %s, 'purchase', %s, %s, %s, 'initial_stock', %s, %s)
-                """, (retired_item['id'], entity_id, revived_quantity, opening_unit_cost,
-                      revived_quantity * opening_unit_cost,
-                      'Stock added when %s was restored' % retired_item['item_code'],
-                      session.get('username')))
+                state, movement_id = stock_movement(
+                    cur, {'id': retired_item['id'], 'entity_id': entity_id, 'is_credit_item': is_credit_item},
+                    'purchase', revived_quantity, opening_unit_cost, reference_type='initial_stock',
+                    notes='Stock added when %s was restored' % retired_item['item_code'])
+                if state == 'pending':
+                    waiting.append(movement_id)
             conn.commit()
             cur.close()
             conn.close()
+            tell_finance_of_stock(waiting)
             return jsonify({
                 'success': True,
                 'item_id': retired_item['id'],
                 'item_code': retired_item['item_code'],
                 'revived': True,
                 'stock_kept': held,
+                'stock_pending': bool(waiting),
                 'message': ('This item had been retired, so it has been restored with '
                             'its previous history rather than added twice. It still '
                             'holds %s in stock, so nothing was added on top -- use '
@@ -24621,21 +24623,14 @@ def add_inventory_item():
                           note='Item %s added with a minimum of %s' % (item_code, minimum_stock_level))
 
         # Create initial transaction if quantity > 0 - trigger will update stock and set balance_after
+        waiting = []
         if initial_quantity > 0:
-            cur.execute("""
-                INSERT INTO inventory_transactions
-                (item_id, entity_id, transaction_type, quantity, unit_cost, total_cost,
-                 reference_type, notes, performed_by)
-                VALUES (%s, %s, 'purchase', %s, %s, %s, 'initial_stock', %s, %s)
-            """, (
-                item_id,
-                entity_id,
-                initial_quantity,
-                opening_unit_cost,
-                initial_quantity * opening_unit_cost,
-                f'Initial stock for {item_code}',
-                session.get('username')
-            ))
+            state, movement_id = stock_movement(
+                cur, {'id': item_id, 'entity_id': entity_id, 'is_credit_item': is_credit_item},
+                'purchase', initial_quantity, opening_unit_cost, reference_type='initial_stock',
+                notes=f'Initial stock for {item_code}')
+            if state == 'pending':
+                waiting.append(movement_id)
         
         # If composite item, add components
         if data.get('item_type') == 'composite' and data.get('components'):
@@ -24655,8 +24650,11 @@ def add_inventory_item():
         conn.commit()
         cur.close()
         conn.close()
-        
-        return jsonify({'success': True, 'item_id': item_id, 'item_code': item_code, 'message': 'Item added successfully'})
+        tell_finance_of_stock(waiting)
+
+        return jsonify({'success': True, 'item_id': item_id, 'item_code': item_code, 'stock_pending': bool(waiting),
+                        'message': ('Item added. Its opening stock waits for Finance approval.' if waiting
+                                    else 'Item added successfully')})
         
     except Exception as e:
         print(f"Error adding inventory item: {str(e)}")
@@ -25240,6 +25238,295 @@ def sync_credit_item(cur, item_id, transaction_type, quantity, unit_cost=0):
                    WHERE c.id = %s""", (credit['id'],))
 
 
+# ============================================================================
+# REGULAR STOCK MOVES THROUGH FINANCE, ON 1105 (Ahmed, 2026-12-01)
+#
+# A regular (not credit) item's stock is the company's money: it sits on 1105
+# مخزون. So a movement on it is asked for, waits for Finance, and only then
+# moves the stock and reaches the books (chart_journal reads
+# inventory_transactions through stock_accounts). A credit item is the
+# supplier's goods and moves as before.
+# ============================================================================
+
+INVENTORY_APPROVE = 'finance_txn.approve'
+STOCK_OUT_TYPES = ('sale', 'stock_out', 'credit_out', 'return', 'transfer')
+STOCK_MOVEMENT_LABELS = {'purchase': 'Stock in', 'stock_out': 'Stock out', 'sale': 'Sale', 'return': 'Return to supplier',
+                         'adjustment': 'Adjustment', 'transfer': 'Transfer'}
+STOCK_PENDING_MESSAGE = 'Sent to Finance. The stock moves once Finance approves.'
+
+
+def stock_accounts(transaction_type, supplier_id, reference_type):
+    """
+    (debit, credit) accounts a regular item's movement books at its cost, or
+    None when it moves no money.
+
+    Stock bought is owed to its supplier (2101, their own account) and paid as
+    any purchase is. With no supplier it is stock we already had: against 3103.
+    Stock put in from a sales request was already costed on 5101 against the
+    supplier when the client approved, so it moves from 5101 to 1105. What
+    leaves is cost of goods sold. An adjustment adds stock: against 5102.
+    """
+    if transaction_type == 'purchase':
+        return '1105', ('5101' if reference_type == 'sales_request' else SUPPLIER_ACCOUNT if supplier_id else '3103')
+    if transaction_type in ('stock_out', 'sale'):
+        return '5101', '1105'
+    if transaction_type == 'return':
+        return (SUPPLIER_ACCOUNT if supplier_id else '3103'), '1105'
+    if transaction_type == 'adjustment':
+        return '1105', '5102'
+    # ponytail: a transfer books nothing, the stock stays ours. If transfers
+    # start leaving the company, book them as stock out.
+    return None
+
+
+def stock_purchase_error(item, transaction_type, supplier_id, reference_type=None):
+    """Regular stock bought names who it was bought from; opening stock and stock from a sales request aside."""
+    if (transaction_type == 'purchase' and not item.get('is_credit_item') and not supplier_id
+            and reference_type not in ('initial_stock', 'sales_request')):
+        return 'Choose the supplier: stock bought is booked on their account, like any purchase'
+    return None
+
+
+def stock_out_error(cur, item_id, transaction_type, quantity, lot_code):
+    """Why this much cannot leave the item now, or None."""
+    if transaction_type not in STOCK_OUT_TYPES:
+        return None
+    cur.execute("SELECT quantity_in_stock FROM inventory_items WHERE id = %s", (item_id,))
+    held = float((cur.fetchone() or {}).get('quantity_in_stock') or 0)
+    if quantity > held:
+        return f'Insufficient stock. Available: {held}, Requested: {quantity}'
+    return lot_shortfall(cur, item_id, lot_code, quantity)
+
+
+def write_stock_movement(cur, item_id, entity_id, transaction_type, quantity, unit_cost, reference_type=None,
+                         reference_id=None, lot_code=None, supplier_id=None, client_id=None, notes=None,
+                         performed_by=None):
+    """One row of inventory_transactions; the table's trigger moves the stock and the average cost. Returns its id."""
+    cur.execute("""
+        INSERT INTO inventory_transactions
+        (item_id, entity_id, transaction_type, quantity, unit_cost, total_cost,
+         reference_type, reference_id, lot_code, supplier_id, client_id, notes, performed_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (item_id, entity_id, transaction_type, quantity, unit_cost, float(quantity) * float(unit_cost or 0),
+          reference_type, reference_id, lot_code, supplier_id or None, client_id or None, notes,
+          performed_by or session.get('username')))
+    return cur.lastrowid
+
+
+def stock_movement(cur, item, transaction_type, quantity, unit_cost, **fields):
+    """
+    Record a movement on an item ({'id', 'entity_id', 'is_credit_item'}):
+    ('posted', transaction id) or ('pending', request id).
+
+    On a regular item it waits for Finance and the stock does not move. A
+    credit item's movement is written now, and so is one entered by whoever
+    approves for Finance: their entering it is the approval.
+    """
+    regular = not item.get('is_credit_item') and transaction_type not in ('credit_in', 'credit_out')
+    if not regular or has(INVENTORY_APPROVE):
+        return 'posted', write_stock_movement(cur, item['id'], item.get('entity_id'), transaction_type, quantity,
+                                              unit_cost, **fields)
+    cur.execute("""
+        INSERT INTO inventory_movement_request
+        (item_id, transaction_type, quantity, unit_cost, reference_type, reference_id, lot_code, supplier_id,
+         client_id, notes, requested_by, requested_by_name, requested_by_username)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (item['id'], transaction_type, quantity, unit_cost or 0, fields.get('reference_type'),
+          fields.get('reference_id'), fields.get('lot_code'), fields.get('supplier_id') or None,
+          fields.get('client_id') or None, fields.get('notes'), session.get('user_id'),
+          session.get('name') or session.get('username'), session.get('username')))
+    return 'pending', cur.lastrowid
+
+
+def stock_movement_rows(cur, where='', params=()):
+    """Movement requests as the pages show them, newest first."""
+    cur.execute("""
+        SELECT r.*, i.item_code, i.item_name, i.unit_of_measure, i.quantity_in_stock, i.average_cost, i.entity_id,
+               e.entity_name AS entity_name, COALESCE(NULLIF(s.company_name, ''), s.supplier_name) AS supplier_name,
+               s.account_code AS supplier_account
+        FROM inventory_movement_request r JOIN inventory_items i ON i.id = r.item_id
+        LEFT JOIN entities e ON e.id = i.entity_id LEFT JOIN supplier s ON s.id = r.supplier_id
+        WHERE 1 = 1 """ + where + " ORDER BY r.id DESC LIMIT 300", params)
+    out, memo = [], {}
+    for r in cur.fetchall():
+        out_going = r['transaction_type'] in STOCK_OUT_TYPES
+        quantity = float(r['quantity'] or 0)
+        # What leaves with no cost named goes at the item's average.
+        unit_cost = float(r['unit_cost'] or 0) or (float(r['average_cost'] or 0) if out_going else 0.0)
+        pair = stock_accounts(r['transaction_type'], r['supplier_id'], r['reference_type'])
+        row = {
+            'id': r['id'], 'item_id': r['item_id'], 'item_code': r['item_code'], 'item_name': r['item_name'],
+            'unit': r['unit_of_measure'], 'entity_name': r['entity_name'],
+            'transaction_type': r['transaction_type'],
+            'label': STOCK_MOVEMENT_LABELS.get(r['transaction_type'], r['transaction_type']),
+            'direction': 'out' if out_going else 'in', 'quantity': quantity, 'unit_cost': unit_cost,
+            'total': quantity * unit_cost, 'stock_now': float(r['quantity_in_stock'] or 0),
+            'supplier_id': r['supplier_id'], 'supplier_name': r['supplier_name'],
+            'supplier_account': r['supplier_account'], 'lot_code': r['lot_code'], 'notes': r['notes'],
+            'opening': r['reference_type'] == 'initial_stock', 'from_request': r['reference_type'] == 'sales_request',
+            'debit': pair and pair[0], 'credit': pair and pair[1],
+            'status': r['status'], 'requested_by': r['requested_by'], 'requested_by_name': r['requested_by_name'],
+            'requested_at': r['requested_at'].isoformat() if r['requested_at'] else None,
+            'decided_by_name': r['decided_by_name'],
+            'decided_at': r['decided_at'].isoformat() if r['decided_at'] else None,
+            'decision_note': r['decision_note'], 'mine': r['requested_by'] == session.get('user_id'),
+        }
+        if r['status'] == 'pending':
+            row['waiting_on'] = waiting_on(cur, memo, INVENTORY_APPROVE)
+        out.append(row)
+    return out
+
+
+def tell_finance_of_stock(request_ids):
+    """The Finance team hears that stock movements wait for approval. After the commit."""
+    if not request_ids:
+        return
+    conn, cur = connection()
+    try:
+        rows = stock_movement_rows(cur, " AND r.id IN (%s)" % ','.join(['%s'] * len(request_ids)), list(request_ids))
+    finally:
+        cur.close()
+        conn.close()
+    desk = finance_desk(INVENTORY_APPROVE)
+    for r in rows:
+        notify_users(desk, 'Stock movement to approve: %s' % r['item_name'],
+                     '%s asks for %s of %s %s of "%s" (%s)%s. The stock moves once Finance approves.'
+                     % (r['requested_by_name'] or 'Someone', r['label'].lower(), f"{r['quantity']:,.2f}".rstrip('0').rstrip('.'),
+                        r['unit'] or '', r['item_name'], _egp(r['total']),
+                        ', from %s' % r['supplier_name'] if r['supplier_name'] else ''),
+                     link='/finance/approvals?tab=stock-movements', category='important')
+
+
+def decide_stock_movement(cur, request_id, approve, note):
+    """
+    Finance's answer on a movement: (row, error, http status). Approving checks
+    again that what leaves is still there, then writes the transaction. The
+    caller commits.
+    """
+    cur.execute("""SELECT r.*, i.entity_id, i.average_cost, i.is_credit_item, i.item_name, i.quantity_in_stock
+                   FROM inventory_movement_request r JOIN inventory_items i ON i.id = r.item_id
+                   WHERE r.id = %s FOR UPDATE""", (request_id,))
+    r = cur.fetchone()
+    if not r:
+        return None, 'Movement not found', 404
+    if r['status'] != 'pending':
+        return None, 'This movement is already %s' % r['status'], 400
+    who, uid = session.get('name') or session.get('username') or 'Finance', session.get('user_id')
+    note = str(note or '').strip()[:500] or None
+    if not approve:
+        if not note:
+            return None, 'A reason is required', 400
+        cur.execute("""UPDATE inventory_movement_request SET status = 'rejected', decided_by = %s, decided_by_name = %s,
+                       decided_at = NOW(), decision_note = %s WHERE id = %s""", (uid, who, note, request_id))
+        return r, None, 200
+    quantity = float(r['quantity'])
+    error = stock_out_error(cur, r['item_id'], r['transaction_type'], quantity, r['lot_code'])
+    if error:
+        return None, error, 400
+    unit_cost = float(r['unit_cost'] or 0)
+    if not unit_cost and r['transaction_type'] in STOCK_OUT_TYPES:
+        unit_cost = float(r['average_cost'] or 0)
+    before = float(r['quantity_in_stock'] or 0)
+    transaction_id = write_stock_movement(
+        cur, r['item_id'], r['entity_id'], r['transaction_type'], quantity, unit_cost,
+        reference_type=r['reference_type'], reference_id=r['reference_id'], lot_code=r['lot_code'],
+        supplier_id=r['supplier_id'], client_id=r['client_id'], notes=r['notes'],
+        performed_by=r['requested_by_username'] or r['requested_by_name'])
+    cur.execute("""UPDATE inventory_movement_request SET status = 'approved', decided_by = %s, decided_by_name = %s,
+                   decided_at = NOW(), decision_note = %s, transaction_id = %s WHERE id = %s""",
+                (uid, who, note, transaction_id, request_id))
+    r['stock_before'] = before
+    return r, None, 200
+
+
+@app.route('/api/finance/inventory-movements', methods=['GET'])
+@perm('finance_txn.view')
+def finance_inventory_movements():
+    """Stock movements waiting for Finance (or decided), for the Finance Approvals page."""
+    status = request.args.get('status') or 'pending'
+    conn, cur = connection()
+    try:
+        rows = stock_movement_rows(cur, "" if status == 'all' else " AND r.status = %s", () if status == 'all' else (status,))
+        cur.execute("SELECT COUNT(*) AS n FROM inventory_movement_request WHERE status = 'pending'")
+        pending = cur.fetchone()['n']
+    finally:
+        cur.close()
+        conn.close()
+    return jsonify(success=True, requests=rows, counts={'pending': pending}, can_decide=has(INVENTORY_APPROVE))
+
+
+@app.route('/api/finance/inventory-movements/<int:request_id>/<any(approve, reject):decision>', methods=['POST'])
+@perm(INVENTORY_APPROVE)
+def decide_inventory_movement(request_id, decision):
+    """Finance approves a stock movement (it moves, and is on the books) or declines it with a reason."""
+    data = request.get_json(silent=True) or {}
+    approve = decision == 'approve'
+    conn, cur = connection()
+    told = 0
+    try:
+        row, error, code = decide_stock_movement(cur, request_id, approve, data.get('notes') if approve else data.get('reason'))
+        if error:
+            conn.rollback()
+            return jsonify(success=False, error=error), code
+        conn.commit()
+        if approve:
+            cur.execute("SELECT quantity_in_stock FROM inventory_items WHERE id = %s", (row['item_id'],))
+            try:
+                told = notify_low_stock(cur, row['item_id'], float(cur.fetchone()['quantity_in_stock'] or 0),
+                                        row['stock_before']) or 0
+            except Exception as alert_error:
+                print(f"Low-stock notification failed: {alert_error}")
+    finally:
+        cur.close()
+        conn.close()
+    label = STOCK_MOVEMENT_LABELS.get(row['transaction_type'], row['transaction_type'])
+    if row['requested_by']:
+        notify_user(row['requested_by'],
+                    'Stock movement %s: %s' % ('approved' if approve else 'declined', row['item_name']),
+                    ('Finance approved your %s of %s. The stock has moved.' % (label.lower(), row['item_name'])) if approve
+                    else 'Finance declined your %s of %s. Reason: %s' % (label.lower(), row['item_name'], data.get('reason')),
+                    link='/inventory?entity_id=%s' % row['entity_id'] if row['entity_id'] else '/inventory-selection')
+    return jsonify(success=True, low_stock_notified=told,
+                   message='Approved. The stock has moved.' if approve else 'Declined. Nothing moved.')
+
+
+@app.route('/api/inventory/movement-requests', methods=['GET'])
+@perm('inventory.view')
+def inventory_movement_requests():
+    """What waits for Finance on an item or an entity's stock, and what Finance declined in the last two weeks."""
+    where, params = " AND (r.status = 'pending' OR (r.status = 'rejected' AND r.decided_at >= NOW() - INTERVAL 14 DAY))", []
+    for column, value in (('r.item_id', request.args.get('item_id')), ('i.entity_id', request.args.get('entity_id'))):
+        if str(value or '').isdigit():
+            where += " AND %s = %%s" % column
+            params.append(int(value))
+    conn, cur = connection()
+    try:
+        rows = stock_movement_rows(cur, where, params)
+    finally:
+        cur.close()
+        conn.close()
+    # What it costs is Finance's and the warehouse's to see, as on the item itself.
+    return jsonify(success=True, requests=rows)
+
+
+@app.route('/api/inventory/movement-requests/<int:request_id>/cancel', methods=['POST'])
+@perm('inventory.transact')
+def cancel_inventory_movement_request(request_id):
+    """Whoever asked withdraws a movement Finance has not decided."""
+    conn, cur = connection()
+    try:
+        cur.execute("""UPDATE inventory_movement_request SET status = 'cancelled', decided_at = NOW()
+                       WHERE id = %s AND status = 'pending' AND requested_by = %s""", (request_id, session.get('user_id')))
+        done = cur.rowcount
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    if not done:
+        return jsonify(success=False, error='Only your own waiting movement can be withdrawn'), 400
+    return jsonify(success=True, message='Withdrawn. Nothing moved.')
+
+
 @app.route('/api/inventory/transactions/add', methods=['POST'])
 @perm('inventory.transact')
 def add_inventory_transaction():
@@ -25276,7 +25563,7 @@ def add_inventory_transaction():
         outgoing_types = ['sale', 'stock_out', 'credit_out', 'return', 'transfer']
         
         # Get current stock and entity_id to validate outgoing transactions
-        cur.execute("SELECT quantity_in_stock, entity_id FROM inventory_items WHERE id = %s", (item_id,))
+        cur.execute("SELECT id, quantity_in_stock, entity_id, is_credit_item FROM inventory_items WHERE id = %s", (item_id,))
         item = cur.fetchone()
         if not item:
             cur.close()
@@ -25284,7 +25571,17 @@ def add_inventory_transaction():
             return jsonify({'success': False, 'error': 'Item not found'}), 404
         
         current_stock = float(item['quantity_in_stock'] or 0)
-        item_entity_id = item['entity_id']  # Get entity from item
+        supplier_id = data.get('supplier_id') if data.get('supplier_id') else None
+        # Opening stock and stock from a sales request come by their own
+        # routes; a movement typed here cannot call itself either.
+        reference_type = data.get('reference_type')
+        if reference_type in ('initial_stock', 'sales_request'):
+            reference_type = None
+        error = stock_purchase_error(item, transaction_type, supplier_id)
+        if error:
+            cur.close()
+            conn.close()
+            return jsonify({'success': False, 'error': error}), 400
         
         # Check if we have enough stock for outgoing transactions
         lot_code = clean_lot_code(data.get('lot_code'))
@@ -25300,29 +25597,19 @@ def add_inventory_transaction():
                 conn.close()
                 return jsonify({'success': False, 'error': shortfall}), 400
         
-        # Insert transaction with entity_id - the database trigger handles stock updates and balance_after
-        cur.execute("""
-            INSERT INTO inventory_transactions
-            (item_id, entity_id, transaction_type, quantity, unit_cost, total_cost,
-             reference_type, reference_id, lot_code, supplier_id, client_id, notes, performed_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (
-            item_id,
-            item_entity_id,  # Include entity_id from the item
-            transaction_type,
-            quantity,
-            unit_cost,
-            total_cost,
-            data.get('reference_type'),
-            data.get('reference_id'),
-            lot_code,
-            data.get('supplier_id') if data.get('supplier_id') else None,
-            data.get('client_id') if data.get('client_id') else None,
-            data.get('notes'),
-            session.get('username')
-        ))
-        
-        transaction_id = cur.lastrowid
+        # A regular item's movement waits for Finance; a credit item's, or one
+        # Finance enters itself, is written now (the trigger moves the stock).
+        state, transaction_id = stock_movement(
+            cur, item, transaction_type, quantity, unit_cost, reference_type=reference_type,
+            reference_id=data.get('reference_id'), lot_code=lot_code, supplier_id=supplier_id,
+            client_id=data.get('client_id') if data.get('client_id') else None, notes=data.get('notes'))
+        if state == 'pending':
+            conn.commit()
+            cur.close()
+            conn.close()
+            tell_finance_of_stock([transaction_id])
+            return jsonify({'success': True, 'pending': True, 'request_id': transaction_id,
+                            'message': STOCK_PENDING_MESSAGE})
         # A credit item's own figures follow the movement too.
         sync_credit_item(cur, item_id, transaction_type, quantity, unit_cost)
         
@@ -26132,6 +26419,7 @@ def create_inventory_from_sales():
     # For credit items, supplier is now optional - they primarily link to sales request
     # Supplier can be specified but is not required
 
+    stock_waiting = []   # movements this call filed for Finance
     try:
         conn, cur = connection()
 
@@ -26255,23 +26543,16 @@ def create_inventory_from_sales():
                 
                 message = f'Added {quantity} units as credit item to existing inventory'
             else:
-                # Add to regular stock via purchase transaction
-                cur.execute("""
-                    INSERT INTO inventory_transactions
-                    (item_id, transaction_type, quantity, unit_cost, total_cost,
-                     reference_type, reference_id, notes, performed_by)
-                    VALUES (%s, 'purchase', %s, %s, %s, 'sales_request', %s, %s, %s)
-                """, (
-                    inventory_item_id,
-                    quantity,
-                    unit_cost,
-                    quantity * unit_cost,
-                    sales_item_id,
-                    f'Stock added from approved sales request item #{sales_item_id}',
-                    session.get('username')
-                ))
-                
-                message = f'Added {quantity} units to existing inventory item'
+                # Add to regular stock: a purchase, which waits for Finance
+                state, movement_id = stock_movement(
+                    cur, {'id': inventory_item_id, 'entity_id': None, 'is_credit_item': False},
+                    'purchase', quantity, unit_cost, reference_type='sales_request', reference_id=sales_item_id,
+                    notes=f'Stock added from approved sales request item #{sales_item_id}')
+                if state == 'pending':
+                    stock_waiting.append(movement_id)
+                    message = f'{quantity} units for the existing inventory item wait for Finance approval'
+                else:
+                    message = f'Added {quantity} units to existing inventory item'
             
             # Link sales item to inventory item
             cur.execute("""
@@ -26290,10 +26571,12 @@ def create_inventory_from_sales():
             conn.commit()
             cur.close()
             conn.close()
-            
+            tell_finance_of_stock(stock_waiting)
+
             return jsonify({
                 'success': True,
                 'action': 'updated_existing',
+                'stock_pending': bool(stock_waiting),
                 'message': message,
                 'inventory_item_id': inventory_item_id,
                 'item_code': item_code,
@@ -26365,19 +26648,13 @@ def create_inventory_from_sales():
                     session.get('username')
                 ))
             else:
-                cur.execute("""
-                    INSERT INTO inventory_transactions
-                    (item_id, transaction_type, quantity, unit_cost, total_cost,
-                     reference_type, reference_id, supplier_id, notes, performed_by)
-                    VALUES (%s, 'purchase', %s, %s, %s, 'sales_request', %s, %s, %s, %s)
-                """, (
-                    inventory_item_id,
-                    quantity, unit_cost, quantity * unit_cost,
-                    sales_item_id,
-                    supplier_id if supplier_id else None,
-                    f'Initial stock from sales request item #{sales_item_id}',
-                    session.get('username')
-                ))
+                state, movement_id = stock_movement(
+                    cur, {'id': inventory_item_id, 'entity_id': None, 'is_credit_item': False},
+                    'purchase', quantity, unit_cost, reference_type='sales_request', reference_id=sales_item_id,
+                    supplier_id=supplier_id if supplier_id else None,
+                    notes=f'Initial stock from sales request item #{sales_item_id}')
+                if state == 'pending':
+                    stock_waiting.append(movement_id)
 
             # If credit item, create credit record
             if inventory_type == 'credit':
@@ -26417,11 +26694,14 @@ def create_inventory_from_sales():
             conn.commit()
             cur.close()
             conn.close()
+            tell_finance_of_stock(stock_waiting)
 
             return jsonify({
                 'success': True,
                 'action': 'created_new',
-                'message': f'New {inventory_type} inventory item created with {quantity} units',
+                'stock_pending': bool(stock_waiting),
+                'message': (f'New inventory item created. Its {quantity} units wait for Finance approval.' if stock_waiting
+                            else f'New {inventory_type} inventory item created with {quantity} units'),
                 'inventory_item_id': inventory_item_id,
                 'item_id': inventory_item_id,
                 'item_code': item_code,
@@ -28321,6 +28601,9 @@ def chart_journal(cur, start=None, end=None):
       supplied, once the client approved it, debits 5101 and credits the
       supplier's own account under 2101; a balance brought forward credits it
       against 3103. So 2101 is what we owe, not only what we paid.
+    - regular stock at cost (stock_accounts): bought, it debits 1105 and
+      credits its supplier (or 3103 with none, 5101 when it came from a sales
+      request); issued, it debits 5101 and credits 1105.
     - a journal entry Finance wrote by hand: its lines as written.
 
     Lines: {account (code), debit, credit, method (payment method id or None),
@@ -28418,9 +28701,33 @@ def chart_journal(cur, start=None, end=None):
                'ref': 'SR-%s' % e['sales_request_id'] if e['sales_request_id'] else e['label'],
                'description': e['description'] or e['label']}
         owed = e['credit'] - e['debit']
-        other = '5101' if e['kind'] == 'purchase' else '3103'
+        other = {'purchase': '5101', 'stock': '1105', 'stock_return': '1105'}.get(e['kind'], '3103')
         line(other, debit=max(owed, 0), credit=max(-owed, 0))
         line(SUPPLIER_ACCOUNT, credit=max(owed, 0), debit=max(-owed, 0))
+
+    # Regular stock, at cost (stock_accounts). What a supplier is owed or
+    # given back for stock is on their ledger, above.
+    q = """SELECT t.id, t.transaction_type, DATE(t.transaction_date) AS day, t.total_cost, t.quantity, t.supplier_id,
+                  t.reference_type, i.item_code, i.item_name
+           FROM inventory_transactions t JOIN inventory_items i ON i.id = t.item_id
+           WHERE COALESCE(i.is_credit_item, 0) = 0 AND t.total_cost > 0"""
+    params = []
+    if start:
+        q += " AND DATE(t.transaction_date) >= %s"
+        params.append(start)
+    if end:
+        q += " AND DATE(t.transaction_date) <= %s"
+        params.append(end)
+    cur.execute(q + " ORDER BY t.id", params)
+    for t in cur.fetchall():
+        pair = stock_accounts(t['transaction_type'], t['supplier_id'], t['reference_type'])
+        if not pair or SUPPLIER_ACCOUNT in pair:
+            continue
+        src = {'day': t['day'], 'ref': t['item_code'], 'source': ('stock', t['id']), 'supplier': None, 'client': None,
+               'description': '%s: %s x %s' % (STOCK_MOVEMENT_LABELS.get(t['transaction_type'], t['transaction_type']),
+                                               t['item_name'], f"{float(t['quantity']):,.2f}".rstrip('0').rstrip('.'))}
+        line(pair[0], debit=t['total_cost'])
+        line(pair[1], credit=t['total_cost'])
 
     # Entries Finance wrote by hand: each line as it was written.
     q = """SELECT e.id, e.entry_number, e.entry_date, e.description, l.debit, l.credit, l.memo,
@@ -31368,6 +31675,18 @@ def supplier_ledger_entries(cur, supplier_id=None):
         FROM finance_transactions ft LEFT JOIN payment_methods pm ON pm.id = ft.payment_method_id
         WHERE ft.transaction_type = 'expense' AND ft.status = 'approved'""" + where.format('ft'), params)
     entries += [dict(r) for r in cur.fetchall()]
+    # Regular stock bought from the supplier (owed to them) or sent back to them.
+    cur.execute("""
+        SELECT DATE(t.transaction_date) AS day, IF(t.transaction_type = 'purchase', 'stock', 'stock_return') AS kind,
+               t.id AS ref_id, t.supplier_id, NULL AS sales_request_id,
+               CONCAT_WS(' - ', i.item_code, i.item_name, NULLIF(t.notes, '')) AS description, NULL AS method_type,
+               IF(t.transaction_type = 'return', t.total_cost, 0) AS debit,
+               IF(t.transaction_type = 'purchase', t.total_cost, 0) AS credit
+        FROM inventory_transactions t JOIN inventory_items i ON i.id = t.item_id
+        WHERE COALESCE(i.is_credit_item, 0) = 0 AND t.supplier_id IS NOT NULL AND t.total_cost > 0
+          AND ((t.transaction_type = 'purchase' AND COALESCE(t.reference_type, '') <> 'sales_request')
+               OR t.transaction_type = 'return')""" + where.format('t'), params)
+    entries += [dict(r) for r in cur.fetchall()]
     # A journal entry's line on the supplier's own account.
     cur.execute("""
         SELECT e.entry_date AS day, 'journal' AS kind, l.id AS ref_id, l.supplier_id, NULL AS sales_request_id,
@@ -31376,12 +31695,13 @@ def supplier_ledger_entries(cur, supplier_id=None):
         FROM journal_entry_line l JOIN journal_entry e ON e.id = l.entry_id
         WHERE l.supplier_id IS NOT NULL""" + where.format('l'), params)
     entries += [dict(r) for r in cur.fetchall()]
-    order = {'opening': 0, 'purchase': 1, 'payment': 2, 'journal': 3}
+    order = {'opening': 0, 'purchase': 1, 'stock': 1, 'stock_return': 2, 'payment': 2, 'journal': 3}
     entries.sort(key=lambda r: (r['day'], order[r['kind']], r['ref_id']))
     for r in entries:
         r['debit'], r['credit'] = float(r['debit'] or 0), float(r['credit'] or 0)
         r['label'] = {'opening': 'Balance brought forward',
                       'journal': 'Journal entry %s' % journal_code(r.get('entry_number') or 0),
+                      'stock': 'Stock received', 'stock_return': 'Stock returned',
                       'purchase': 'Supplied on SR-%s' % r['sales_request_id'],
                       'payment': 'Bank payment' if r['method_type'] == 'bank' else 'Cash payment'}[r['kind']]
     return entries

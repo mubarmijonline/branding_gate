@@ -51,6 +51,9 @@ class InventoryStockAndCostTest(unittest.TestCase):
         cur.execute("""INSERT INTO entities (entity_name, entity_code, status, created_by)
                        VALUES ('Stock Test', 'STOCK-TEST', 'active', 'tests')""")
         self.entity = cur.lastrowid
+        # Regular stock bought names its supplier (it is booked on their account).
+        cur.execute("SELECT id FROM supplier ORDER BY id LIMIT 1")
+        self.supplier = cur.fetchone()['id']
         cur.close()
 
         perms, role_code = branding_gate.load_permissions(1)
@@ -131,7 +134,7 @@ class InventoryStockAndCostTest(unittest.TestCase):
                          quantity_in_stock='10').get_json()
         response = self.client.post('/api/inventory/transactions/add',
                                     json={'item_id': body['item_id'],
-                                          'transaction_type': 'purchase',
+                                          'transaction_type': 'purchase', 'supplier_id': self.supplier,
                                           'quantity': 10, 'unit_cost': 20})
         self.assertEqual(response.status_code, 200, response.data[:200])
         row = self._row(body['item_id'])
@@ -144,7 +147,7 @@ class InventoryStockAndCostTest(unittest.TestCase):
                          quantity_in_stock='10').get_json()
         # Claiming a total of one million for ten units at twenty.
         self.client.post('/api/inventory/transactions/add',
-                         json={'item_id': body['item_id'], 'transaction_type': 'purchase',
+                         json={'item_id': body['item_id'], 'transaction_type': 'purchase', 'supplier_id': self.supplier,
                                'quantity': 10, 'unit_cost': 20, 'total_cost': 1000000})
         cur = self._cursor()
         cur.execute("""SELECT total_cost FROM inventory_transactions

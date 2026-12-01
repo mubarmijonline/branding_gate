@@ -186,6 +186,12 @@ body.inventory-surface {
     color: var(--primary);
     background: var(--primary-soft);
 }
+.stock-waiting { margin: 0 0 14px; padding: 12px 16px; border: 1px solid #fde68a; border-inline-start: 4px solid #f59e0b; border-radius: 12px; background: #fffbeb; }
+.stock-waiting-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; color: #92400e; }
+.stock-waiting-head span { font-size: 13px; }
+.stock-waiting ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.stock-waiting li { padding: 5px 0; border-top: 1px solid #fde68a; font-size: 14px; }
+.stock-waiting em { font-style: normal; font-weight: 700; color: #b45309; margin-inline-start: 6px; }
 .inventory-tabs {
     display: flex;
     gap: 8px;
@@ -564,6 +570,15 @@ tr.row-openable .row-actions { cursor: default; }
                 <div><strong id="stat-extra" class="stat-pending">&mdash;</strong><span>{% if inventory_type == 'credit' %}Suppliers{% else %}Total Stock{% endif %}</span></div>
             </div>
         </div>
+
+        {% if inventory_type != 'credit' %}
+        <!-- Regular stock is on the books (1105): a movement counts once Finance approves it (2026-12-01). -->
+        <div class="stock-waiting" id="stockWaiting" hidden>
+            <div class="stock-waiting-head"><i class="fas fa-hourglass-half"></i> <b><span>Waiting for Finance</span> (<span id="stockWaitingN" data-no-i18n>0</span>)</b>
+                <span>Stock moves once Finance approves.</span></div>
+            <ul id="stockWaitingList"></ul>
+        </div>
+        {% endif %}
 
         <div class="inventory-tabs">
             {% if inventory_type == 'credit' %}
@@ -2097,6 +2112,9 @@ function submitAddItem() {
                         html: `${result.message}<br><strong>${result.item_code}</strong>`,
                         confirmButtonText: 'OK'
                     });
+                } else if (result.stock_pending) {
+                    loadStockWaiting();
+                    Swal.fire({ icon: 'info', title: 'Item added', text: 'Its opening stock waits for Finance approval.' });
                 } else {
                     Swal.fire('Created', 'Inventory item added successfully.', 'success');
                 }
@@ -2106,6 +2124,32 @@ function submitAddItem() {
         })
         .catch(() => Swal.fire('Error', 'Failed to add item', 'error'));
 }
+
+// What waits for Finance in this inventory, and what Finance declined lately.
+function loadStockWaiting() {
+    if (!document.getElementById('stockWaiting')) return;
+    const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+    fetch('/api/inventory/movement-requests' + (currentEntityId ? '?entity_id=' + currentEntityId : '')).then(r => r.json()).then(d => {
+        const rows = (d.success && d.requests) || [];
+        document.getElementById('stockWaiting').hidden = !rows.length;
+        document.getElementById('stockWaitingN').textContent = rows.filter(r => r.status === 'pending').length;
+        document.getElementById('stockWaitingList').innerHTML = rows.map(r =>
+            '<li><span class="badge ' + (r.direction === 'in' ? 'badge-success' : 'badge-warning') + '">' + esc(r.label) + '</span> ' +
+            '<a href="/inventory/item/' + r.item_id + '" data-no-i18n>' + esc(r.item_name) + '</a> <b data-no-i18n>' + esc(r.quantity + ' ' + (r.unit || '')) + '</b>' +
+            (r.supplier_name ? ' &middot; <span data-no-i18n>' + esc(r.supplier_name) + '</span>' : '') +
+            ' &middot; <span data-no-i18n>' + esc(r.requested_by_name || '') + '</span> ' +
+            (r.status === 'pending'
+                ? '<em>Waiting for Finance</em>' + (r.mine ? ' <button type="button" class="btn btn-link btn-sm p-0 ml-2" data-withdraw-stock="' + r.id + '">Withdraw</button>' : '')
+                : '<em class="text-danger">Declined by Finance</em> <span data-no-i18n>' + esc(r.decision_note || '') + '</span>') + '</li>').join('');
+    }).catch(() => {});
+}
+$(document).on('click', '[data-withdraw-stock]', function() {
+    fetch('/api/inventory/movement-requests/' + $(this).data('withdraw-stock') + '/cancel', { method: 'POST' }).then(r => r.json()).then(d => {
+        if (!d.success) Swal.fire('Error', d.error || 'Could not withdraw it.', 'error');
+        loadStockWaiting();
+    });
+});
+$(loadStockWaiting);
 
 function reloadTransactionItemsDropdown() {
     // Build URL with entity/credit context
@@ -2690,6 +2734,12 @@ function submitAddTransaction() {
                 loadRegularInventory();
                 loadCreditInventory();
                 loadAlerts();
+                // A regular item's movement waits for Finance: nothing has moved yet.
+                if (result.pending) {
+                    loadStockWaiting();
+                    Swal.fire({ icon: 'info', title: 'Sent to Finance', text: 'The stock moves once Finance approves.' });
+                    return;
+                }
                 Swal.fire('Recorded', 'Transaction added successfully.', 'success');
             } else {
                 Swal.fire('Error', result.error || result.message || 'Failed to add transaction', 'error');

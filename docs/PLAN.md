@@ -1781,3 +1781,48 @@ journal reads in DR / CR.
   `finance_desk('expense_tracking.approve_finance')`.
 - Test: `tests/test_finance_team.py`.
 
+## Regular stock through Finance, on 1105 (Ahmed, 2026-12-01)
+
+Ahmed: Item Management's regular (not credit) inventory is money, so it must
+reflect on the Finance Tree as مخزون; every inventory transaction is approved
+by Finance first, booked debit and credit, and what is owed for it is paid as
+any supplier is.
+
+- Table `inventory_movement_request` (`inventory_movement_request_migration.sql`):
+  the movement as asked (item, type, quantity, unit cost, supplier, code,
+  note), status pending / approved / rejected / cancelled, who asked, who
+  decided, and the `inventory_transactions` row written on approval.
+- `stock_movement(cur, item, type, qty, unit_cost, ...)` is the one way a
+  movement is recorded. A credit item's movement, and one entered by whoever
+  holds `finance_txn.approve`, is written at once (the table's trigger moves
+  stock). Anything else on a regular item becomes a pending request: stock
+  does not move. Used by Stock In / Out, an item's opening stock, and stock
+  put in from a sales request.
+- A purchase of regular stock names its supplier (opening stock and stock from
+  a sales request excepted).
+- Finance decides on Finance Approvals, box "Stock movements":
+  `GET /api/finance/inventory-movements` (`finance_txn.view`), `POST
+  .../<id>/approve|reject` (`finance_txn.approve`). Approving re-checks that
+  an out still fits the stock, writes the transaction (an out with no cost
+  takes the item's average cost) and tells whoever asked. The Finance team is
+  notified through `finance_desk` when a request is filed; it counts in the
+  Approvals menu number.
+- Whoever asked sees what waits on the item page and the inventory page
+  (`GET /api/inventory/movement-requests`) and can withdraw it.
+- Books, derived in `chart_journal` from `inventory_transactions` of regular
+  items at `total_cost` (`stock_accounts`):
+  - purchase with a supplier: debit 1105, credit the supplier's account under
+    2101 (through `supplier_ledger_entries`, kind `stock`, so it is on their
+    statement and is paid like any purchase);
+  - purchase with no supplier (opening stock, and everything entered before
+    today): debit 1105, credit 3103;
+  - stock put in from a sales request: debit 1105, credit 5101 (its cost was
+    already booked on 5101 against the supplier when the client approved);
+  - stock out / sale: debit 5101, credit 1105;
+  - return to supplier: debit the supplier (or 3103), credit 1105;
+  - adjustment (adds stock): debit 1105, credit 5102;
+  - transfer: nothing, the stock stays ours.
+- History is not rewritten: the 16 purchases already entered (EGP 1,127,590,
+  none with a supplier) appear on 1105 against 3103 on their own dates.
+- Test: `tests/test_inventory_finance.py`.
+

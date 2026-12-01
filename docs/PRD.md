@@ -480,3 +480,42 @@ Done when: a Finance member opens Finance Approvals from the Approvals menu
 and sees the queues without any approve button, and is notified when a
 manager approves an expense sheet.
 
+## Regular stock goes through Finance and sits on 1105
+
+- The stock of a regular (not credit) inventory item is the company's money.
+  It shows on the Finance Tree as 1105 المخزون, at cost.
+- Every movement on a regular item is asked for and waits: Stock In, Stock
+  Out, an item's opening stock when it is added, and stock put in from a sales
+  request. Until Finance approves, the stock figure does not change.
+- Whoever asked is told "Sent to Finance". The item page and the inventory
+  page list what is waiting, and what Finance declined in the last two weeks
+  with its reason. Whoever asked can withdraw a waiting movement.
+- Stock bought names its supplier; it cannot be saved without one.
+- The Finance team is notified. Finance Approvals has a "Stock movements" box:
+  the item, the quantity and cost, who asked, the supplier, what is in stock
+  now, and the entry it will make. Whoever approves finance transactions
+  approves or declines; a decline needs a reason. Whoever asked is told the
+  answer.
+- On approval the stock moves and the entry is on the books at once:
+  - stock bought: debit 1105, credit the supplier's own account (2101). It
+    shows on the supplier's statement as owed and is paid like any purchase.
+  - opening stock, with no supplier: debit 1105, credit 3103.
+  - stock put in from a sales request: debit 1105, credit 5101.
+  - stock out or sold: debit 5101 cost of goods sold, credit 1105, at the
+    item's average cost when no cost is named.
+  - returned to the supplier: debit the supplier, credit 1105.
+  - adjustment: debit 1105, credit 5102.
+- A stock out that no longer fits what is on the shelf cannot be approved.
+- A movement entered by someone who approves for Finance needs no second
+  approval. Credit inventory (the supplier's goods) is unchanged and is not on
+  1105.
+- Stock entered before this change is on 1105 from its own dates, against
+  3103, since none of it named a supplier.
+
+Out of scope: a supplier invoice or receipt attached to a stock movement,
+choosing the payment at approval, valuing stock other than at average cost.
+
+Done when: the warehouse records stock in from a supplier, the stock does not
+change, Finance approves it on Finance Approvals, the stock rises, 1105 rises
+by the cost and the supplier's statement shows the same amount owed.
+

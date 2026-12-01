@@ -128,15 +128,18 @@ class InventoryItemPageTest(unittest.TestCase):
     # --- what the form sends, and what comes back -------------------------
 
     def test_stock_in_and_out_from_the_page_move_the_figures(self):
-        member = self._client('operations_member')
-        response = member.post('/api/inventory/transactions/add',
-                               json={'item_id': self.item_id, 'transaction_type': 'purchase',
-                                     'quantity': 10, 'unit_cost': 8})
-        self.assertEqual(response.status_code, 200, response.data[:200])
-        response = member.post('/api/inventory/transactions/add',
-                               json={'item_id': self.item_id, 'transaction_type': 'stock_out',
-                                     'quantity': 5, 'unit_cost': 0})
-        self.assertEqual(response.status_code, 200, response.data[:200])
+        member, finance = self._client('operations_member'), self._client('admin')
+        cur = self._cursor()
+        cur.execute("SELECT id FROM supplier ORDER BY id LIMIT 1")
+        supplier = cur.fetchone()['id']
+        # A regular item's movement waits for Finance (2026-12-01): it moves when approved.
+        for movement in ({'transaction_type': 'purchase', 'quantity': 10, 'unit_cost': 8, 'supplier_id': supplier},
+                         {'transaction_type': 'stock_out', 'quantity': 5, 'unit_cost': 0}):
+            response = member.post('/api/inventory/transactions/add', json=dict(movement, item_id=self.item_id))
+            self.assertEqual(response.status_code, 200, response.data[:200])
+            self.assertTrue(response.get_json()['pending'])
+            decided = finance.post('/api/finance/inventory-movements/%d/approve' % response.get_json()['request_id'], json={})
+            self.assertEqual(decided.status_code, 200, decided.data[:200])
 
         item = member.get('/api/inventory/items/%d' % self.item_id).get_json()['item']
         self.assertEqual(float(item['quantity_in_stock']), 45.0)
