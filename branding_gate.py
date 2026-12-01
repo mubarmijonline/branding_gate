@@ -2207,6 +2207,18 @@ def users_holding(permission, include_root=False):
     cur.close()
     conn.close()
     return Audience.of(user_ids, fyi)
+def finance_desk(permission, include_root=False):
+    """
+    Who hears that something has come to Finance for approval (Ahmed,
+    2026-12-01): the desk that signs it, for whom it is waiting, and the rest
+    of the Finance team, for whom it is an announcement. The team is everyone
+    who sees finance transactions, which is who sees the Finance Approvals page.
+    """
+    desk = users_holding(permission, include_root=include_root)
+    team = set(users_holding('finance_txn.view')) - set(desk)
+    return Audience.of(sorted(set(desk) | team), set(desk.fyi) | team)
+
+
 def calculate_duration_days(start_date, end_date):
     """Calculate duration in days between two dates (inclusive)"""
     if not start_date:
@@ -3332,6 +3344,23 @@ def approvals_waiting_counts():
             counts['urgent'] = cur.fetchone()['n']
         else:
             counts['urgent'] = 0
+
+        # Finance Approvals: what waits for Finance's signature, for whoever
+        # holds it. Not the CEO's number: he holds everything, and the desk is
+        # Finance's (he still sees the page).
+        counts['finance'] = 0
+        if session.get('role_code') != 'admin':
+            for code, sql in (
+                    ('finance_txn.approve', "SELECT COUNT(*) AS n FROM finance_transactions WHERE status = 'pending'"),
+                    ('user_balance.approve', "SELECT COUNT(*) AS n FROM user_balance_transfers WHERE status = 'pending_finance'"),
+                    ('expense_tracking.approve_finance',
+                     "SELECT (SELECT COUNT(*) FROM user_expense_tracking WHERE status = 'manager_approved') + "
+                     "(SELECT COUNT(*) FROM expense_tracking WHERE status = 'manager_approved') AS n"),
+                    (SUPPLIER_ASSIGNMENT_APPROVE,
+                     "SELECT COUNT(*) AS n FROM supplier_assignment_request WHERE status = 'pending'")):
+                if has(code):
+                    cur.execute(sql)
+                    counts['finance'] += cur.fetchone()['n']
     finally:
         cur.close()
         conn.close()
@@ -6791,7 +6820,7 @@ def request_supplier_assignment(item_id):
 
 
 def notify_supplier_assignment_to_finance(assignment_id, who, item_name, request_id, what, cost, note):
-    notify_users(users_holding(SUPPLIER_ASSIGNMENT_APPROVE),
+    notify_users(finance_desk(SUPPLIER_ASSIGNMENT_APPROVE),
                  'Supplier assignment to approve: %s' % what,
                  '%s asks to put "%s" on SR-%s with %s (cost %s).%s'
                  % (who, item_name, request_id, what, _egp(cost), (' Note: ' + note) if note else ''),
@@ -11388,7 +11417,7 @@ TEAM_ACTIONS = {
         ('Client Accounts', 'Every company and client: approved, collected, owed',
          'fas fa-address-book', 'finance_accounts_page', ('finance_report.view',)),
         ('Finance Approvals', 'Sign off transactions and عهدة requests',
-         'fas fa-check-double', 'finance_approvals', ('finance_txn.approve',)),
+         'fas fa-check-double', 'finance_approvals', ('finance_txn.view',)),
         ('Expense Tracking', 'Submit a reimbursement sheet', 'fas fa-receipt',
          'expense_tracking_page', ('expense_tracking.create',)),
         ("Expense Approval", "Sign off your team's expenses", 'fas fa-clipboard-check',
@@ -27827,7 +27856,7 @@ def add_finance_transaction():
         cur.close()
         conn.close()
         if not is_admin_or_finance:
-            notify_users(users_holding('finance_txn.approve'),
+            notify_users(finance_desk('finance_txn.approve'),
                          'Transaction to approve: %s' % transaction_code,
                          '%s recorded %s %s (%s). It waits for Finance.'
                          % (user_name, 'money in' if transaction_type == 'income' else 'money out',
@@ -30857,7 +30886,7 @@ def client_invoice_submit(invoice_id):
     finally:
         cur.close()
         conn.close()
-    notify_users(users_holding('invoice.post', include_root=True),
+    notify_users(finance_desk('invoice.post', include_root=True),
                  'Invoice to post: %s' % (loaded['company_name'] or loaded['client_name'] or ''),
                  '%s sent an invoice for SR-%s (%s, EGP %s) for posting.'
                  % (session.get('name') or 'Someone', loaded['sales_request_id'], loaded['client_name'] or '-',
@@ -32128,11 +32157,20 @@ def get_finance_analytics():
 # FINANCE APPROVAL PAGE
 # ============================================================================
 
+FINANCE_APPROVAL_PERMISSIONS = ('finance_txn.approve', 'user_balance.approve', 'expense_tracking.approve_finance',
+                                SUPPLIER_ASSIGNMENT_APPROVE)
+
+
 @app.route('/finance/approvals')
-@perm('finance_txn.approve')
+@perm('finance_txn.view')
 def finance_approvals():
-    """Finance Approvals Page"""
-    return render_template('finance_approvals.html')
+    """
+    Finance Approvals: everything waiting for Finance. Everyone in Finance and
+    above sees it (Ahmed, 2026-12-01); only who holds an approval decides, the
+    rest read. Each decision's own route still checks its permission.
+    """
+    return render_template('finance_approvals.html',
+                           view_only=not any(has(code) for code in FINANCE_APPROVAL_PERMISSIONS))
 
 
 # ============================================================================
@@ -32665,7 +32703,7 @@ def request_balance():
             )
         else:
             notify_users(
-                users_holding('user_balance.approve'),
+                finance_desk('user_balance.approve'),
                 'عهدة request: %s' % asker,
                 '%s asked for EGP %s. Reason: %s (%s)'
                 % (asker, f'{amount:,.2f}', description.strip(), transfer_code),
@@ -33080,7 +33118,7 @@ def settle_custody():
         conn.close()
 
         notify_users(
-            users_holding('user_balance.approve'),
+            finance_desk('user_balance.approve'),
             'تسوية عهدة from %s' % (session.get('name') or 'a colleague'),
             '%s is handing back EGP %s (%s). Confirm it when the cash arrives.'
             % (session.get('name') or 'Someone', f'{amount:,.2f}', code),
@@ -33305,7 +33343,7 @@ def manager_approve_balance_request(request_id):
         manager_name = session.get('name') or 'Your manager'
         changed = abs(amount - float(req['amount'])) > 0.004
         notify_users(
-            users_holding('user_balance.approve'),
+            finance_desk('user_balance.approve'),
             'عهدة request approved by %s' % manager_name,
             '%s approved EGP %s for %s (%s). It is waiting for Finance.'
             % (manager_name, f'{amount:,.2f}', req['requester_name'], req['transfer_code']),
@@ -33423,7 +33461,7 @@ def cancel_balance_request(request_id):
 
         # The approvers were told it arrived, so they are told it is gone.
         notify_users(
-            users_holding('user_balance.approve'),
+            finance_desk('user_balance.approve'),
             'Balance request withdrawn: %s' % code,
             '%s withdrew their request %s.' % (session.get('name') or 'A colleague', code),
             link='/finance/approvals',
@@ -34427,7 +34465,7 @@ def notify_finance_of_expenses(cur, expense_ids, by_name):
                    FROM user_expense_tracking uet JOIN user u ON u.id = uet.user_id
                    LEFT JOIN supplier s ON s.id = uet.supplier_id WHERE uet.id IN (%s)"""
                 % ','.join(['%s'] * len(ids)), ids)
-    finance = users_holding('expense_tracking.approve_finance')
+    finance = finance_desk('expense_tracking.approve_finance')
     for r in cur.fetchall():
         notify_users(finance, 'Expense to approve: %s' % r['name'],
                      '%s spent %s on %s%s: %s (%s). %s sent it to Finance.'
@@ -35481,7 +35519,7 @@ def create_expense_tracking():
         conn.close()
 
         notify_users(
-            chain or users_holding('expense_tracking.approve_finance'),
+            chain or finance_desk('expense_tracking.approve_finance'),
             'Expenses to approve: %s' % user_name,
             '%s submitted EGP %s of expenses (%s) for your approval.'
             % (user_name, f'{total_amount:,.2f}', tracking_code),
@@ -35553,7 +35591,18 @@ def manager_approve_expense_tracking(tracking_id):
         conn.commit()
         cur.close()
         conn.close()
-        
+
+        # It is Finance's now. Nobody was told, so it sat until someone looked.
+        notify_users(
+            finance_desk('expense_tracking.approve_finance'),
+            'Expenses to approve: %s' % (tracking['user_name'] or ''),
+            '%s approved EGP %s of expenses for %s (%s). It is waiting for Finance.'
+            % (user_name, f"{float(tracking['total_amount'] or 0):,.2f}", tracking['user_name'] or '-',
+               tracking['tracking_code']),
+            link='/finance-expense-approval',
+            action=approval_action('expense', tracking_id, 'finance'),
+        )
+
         return jsonify({
             'success': True,
             'message': 'Expense tracking approved and sent to finance for final approval'

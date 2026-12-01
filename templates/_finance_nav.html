@@ -12,7 +12,7 @@
     {{ tab('finance_section_page', 'fa-tachometer-alt', 'Overview') }}
     {{ tab('finance_management_page', 'fa-wallet', 'Finance Management') }}
     {% endif %}
-    {% if can_approve_finance %}{{ tab('finance_approvals', 'fa-check-double', 'Approvals') }}{% endif %}
+    {% if 'finance_txn.view' in _p %}{{ tab('finance_approvals', 'fa-check-double', 'Approvals') }}{% endif %}
   </div>
   {% if 'finance_report.view' in _p %}
   <div class="fin-nav-group">

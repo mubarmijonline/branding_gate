@@ -473,17 +473,27 @@
 .fq-row-meta i { color: #94a3b8; margin-inline-end: 3px; }
 .fq-row-amt { font-size: 22px; font-weight: 800; color: var(--text); text-align: end; } .fq-row-amt small { display: block; font-size: 12px; color: var(--muted); font-weight: 600; }
 .fq-row-act { display: flex; gap: 8px; }
+/* Read only (Ahmed, 2026-12-01): everyone in Finance sees the page; only who approves decides. */
+.fa-view-only #faBar, .fa-view-only .fq-paidfrom, .fa-view-only .sa-actions,
+.fa-view-only [data-pick-person], .fa-view-only [data-approve-person],
+.fa-view-only [data-tx-ok], .fa-view-only [data-tx-no], .fa-view-only [data-req-ok], .fa-view-only [data-req-no],
+.fa-view-only [onclick^="rejectAll"], .fa-view-only [onclick^="approveAll"],
+.fa-view-only .btn-quick-transfer, .fa-view-only [data-tab="transfer"] { display: none !important; }
+.fa-view-only .fq-sel, .fa-view-only .fq-c-act { visibility: hidden; }
+.fa-view-only .ue-amount, .fa-view-only .fq-c-acc select { pointer-events: none; background: #f8fafc; }
+.fa-view-note { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; font-size: 14px; }
 </style>
 {% endblock %}
 
 {% block body %}
-<div class="approval-shell">
+<div class="approval-shell{% if view_only %} fa-view-only{% endif %}">
     <div class="approval-card">
         <!-- Header -->
         <div class="fq-head">
             <div>
                 <h1><span class="badge-dot"><i class="fas fa-check-double"></i></span> Finance Approvals</h1>
                 <p>Everything waiting for Finance, in one place. Pick a box, check the receipt, approve.</p>
+                {% if view_only %}<p class="fa-view-note"><i class="fas fa-eye"></i> <span>View only. The Finance Manager approves or declines.</span></p>{% endif %}
             </div>
             <div class="fq-head-actions">
                 <label class="fq-paidfrom"><span><i class="fas fa-wallet"></i> Money is paid from</span>

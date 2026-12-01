@@ -1759,3 +1759,25 @@ journal reads in DR / CR.
 - No edit: a saved entry is reversed instead. No period close exists yet.
 - Test: `tests/test_journal_entries.py`.
 
+## Finance Approvals for the whole Finance team (Ahmed, 2026-12-01)
+
+- `/finance/approvals` is gated on `finance_txn.view` (was `.approve`): the
+  Finance roles and the CEO. The template gets `view_only` when the reader
+  holds none of `FINANCE_APPROVAL_PERMISSIONS`; a `fa-view-only` class hides
+  every deciding control. The decision routes keep their own gates, and the
+  page's read APIs were already on view permissions.
+- Menus: Approvals dropdown item (`data-wait="finance"`) for
+  `can_view_finance`; the Finance dropdown, the Finance section card and
+  `_finance_nav.html` show it on view too.
+- `approvals_waiting_counts` adds `finance`: pending transactions, عهدة at
+  `pending_finance`, staff expenses and sheets at `manager_approved`, supplier
+  assignments at `pending`, each only if the reader holds its permission; 0
+  for the admin role.
+- `finance_desk(permission)`: the signing desk plus everyone holding
+  `finance_txn.view`, the extra people as `fyi` (announcement, no tray
+  action). Used at every "came to Finance" notification in place of
+  `users_holding`.
+- Gap closed: `manager_approve_expense_tracking` told nobody; it now notifies
+  `finance_desk('expense_tracking.approve_finance')`.
+- Test: `tests/test_finance_team.py`.
+

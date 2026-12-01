@@ -457,3 +457,26 @@ cost centres, attachments on an entry.
 Done when: an entry of three lines moves exactly those three accounts on the
 Finance Tree, the trial balance still balances, and reversing it puts every
 balance back.
+
+## What waits for Finance, seen by the whole Finance team
+
+- Finance Approvals is on the Approvals menu, with the number waiting, as well
+  as on the Finance menu. Everyone in Finance sees it, and so does the CEO.
+- Only someone who holds a Finance approval decides there. Everyone else in
+  Finance reads the same queues with no approve, decline, select or transfer
+  controls, and a "View only" line says so.
+- Whenever something comes to Finance for approval, the whole Finance team is
+  notified: a transaction recorded for approval, a عهدة request (direct or
+  after the manager's approval), a عهدة settlement handed back, a staff
+  expense or an expense sheet its manager approved, a supplier assignment, an
+  invoice sent for posting. For whoever signs it the notification is "waiting
+  on you" and can be decided from the tray; for the rest of the team it is an
+  announcement.
+- The number on the menu counts only what the reader can sign, so a member who
+  approves nothing sees the page with no number, and the CEO's number is not
+  inflated by Finance's queue.
+
+Done when: a Finance member opens Finance Approvals from the Approvals menu
+and sees the queues without any approve button, and is notified when a
+manager approves an expense sheet.
+

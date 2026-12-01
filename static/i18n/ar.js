@@ -4680,5 +4680,6 @@ window.BG_AR = {
   "Could not save the entry": "تعذر حفظ القيد",
   "Could not load the accounts": "تعذر تحميل الحسابات",
   "Journal entry written by Finance": "قيد يومية كتبته المالية",
-  "Date *": "التاريخ *"
+  "Date *": "التاريخ *",
+  "View only. The Finance Manager approves or declines.": "للعرض فقط. الموافقة أو الرفض عند مدير المالية."
 };

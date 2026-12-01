@@ -811,7 +811,7 @@
           {% set can_approve_supplier_cost = 'approved_item.reassign' in _p %}
           {% if can_approve_expenses or can_open_clients or can_open_companies
                 or can_open_suppliers or can_decide_negotiation or can_decide_account_negotiation
-                or can_approve_urgent or can_approve_supplier_cost %}
+                or can_approve_urgent or can_approve_supplier_cost or can_view_finance %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" id="approvalsDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
               <i class="fas fa-clipboard-check mr-1"></i> Approvals
@@ -832,6 +832,12 @@
               {% if can_approve_supplier_cost %}
               <a class="dropdown-item" href="{{ url_for('supplier_cost_approvals_page') }}">
                 <i class="fas fa-truck-loading"></i> Supplier Cost Approvals<span class="badge badge-danger ml-2 nav-wait d-none" data-wait="supplier_cost"></span>
+              </a>
+              {% endif %}
+              {# Everyone in Finance, and above, sees what waits for Finance (Ahmed, 2026-12-01). #}
+              {% if can_view_finance %}
+              <a class="dropdown-item" href="{{ url_for('finance_approvals') }}">
+                <i class="fas fa-check-double"></i> Finance Approvals<span class="badge badge-danger ml-2 nav-wait d-none" data-wait="finance"></span>
               </a>
               {% endif %}
               {% if can_open_clients or can_open_companies or can_open_suppliers %}
@@ -916,11 +922,9 @@
               <a class="dropdown-item" href="{{ url_for('finance_management_page') }}">
                 <i class="fas fa-wallet"></i> Finance Management
               </a>
-              {% if can_approve_finance %}
               <a class="dropdown-item" href="{{ url_for('finance_approvals') }}">
                 <i class="fas fa-check-double"></i> Finance Approvals
               </a>
-              {% endif %}
               {% if 'finance_report.view' in _p %}
               {# Everything about clients' money in one group. #}
               <div class="dropdown-divider"></div>
